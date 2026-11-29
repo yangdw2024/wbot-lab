@@ -381,6 +381,18 @@ def connect(db_path=DB_PATH):
                 if 'duplicate column name' not in str(exc).lower():
                     raise
 
+    chats_columns = {row[1] for row in conn.execute('PRAGMA table_info(chats)')}
+    for name, definition in [
+        ('last_sort_seq', 'INTEGER NOT NULL DEFAULT 0'),
+        ('last_sync_at', 'TEXT'),
+    ]:
+        if name not in chats_columns:
+            try:
+                conn.execute(f'ALTER TABLE chats ADD COLUMN {name} {definition}')
+            except sqlite3.OperationalError as exc:
+                if 'duplicate column name' not in str(exc).lower():
+                    raise
+
     conflict_columns = {row[1] for row in conn.execute('PRAGMA table_info(sync_conflicts)')}
     for name, definition in [('resolution', "TEXT NOT NULL DEFAULT 'open'"), ('resolved_at', 'TEXT')]:
         if name not in conflict_columns:
