@@ -71,10 +71,11 @@ powershell -ExecutionPolicy Bypass -File scripts\one_click_wbot.ps1 -Mode web -D
 
 对外分享或交付时加 `--anonymize` 对成员名自动打码。
 
-### 第 4 步：专题检索与上下文核查
-- 用 `core.extract_action_items()` 提取特定窗口（如个人 Bug 备忘或技术交流群）的报错、TODO、路径与链接。
-- 用 `core.search(..., regex=True)` 做多关键词或正则过滤，并用 `core.get_chat_context(message_id)` 回查前后上下文避免断章取义。
-- 用 `report_export.export_all_reports()` 批量导出日/周/月/年 Markdown 报告。
+### 第 4 步：专题检索、Ask Hub 问答、跨源简报与上下文核查
+- 用 `core.manage_action_items()` 管理持久化的 Bug/TODO/代码线索看板，或用 `core.extract_action_items()` 按时间范围实时扫描。
+- 用 `core.search(..., mode='auto'|'fts', regex=...)` 做 CJK Bigram FTS5 或正则检索，并用 `core.get_chat_context(message_id)` 回查前后上下文避免断章取义。
+- 用 `briefing.generate_briefing()` 与 `ai_summary.ask_hub()` 生成跨群聊/网页的每日简报与严格引用 `[#ID]` 的问答。
+- 用 `report_export.export_all_reports(..., since_date=...)` 增量导出日/周/月/年 Markdown 报告。
 
 ### 第 5 步：可选配置 MCP 供 AI 客户端长期调用
 生成指向同一 `--data-dir` 的 stdio MCP 配置（默认仅开放 12 个本地只读工具；仅在用户明确需要时才加 `--enable-live-sync`）：

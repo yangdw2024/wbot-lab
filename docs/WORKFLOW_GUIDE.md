@@ -92,22 +92,22 @@ AI 助手即可直接调用 `list_chats`、`get_visual_boards`、`extract_action
 
 ---
 
-### 场景 E：开启“类 Muse”实时监控与网页/RSS 多源告警中心
-启动时加上 `--watch`（或打开页面后进入 **「实时监控与告警」** 点击开启）：
+### 场景 E：开启“类 Muse”实时监控、Ask Hub 问答、跨源简报与系统托盘
+启动时加上 `--watch`（或使用 `wbot-hub tray` 常驻系统托盘）：
 ```powershell
-node bin\wbot.js `
+node bin\wbot.js tray `
   --python E:\wbot-venv\Scripts\python.exe `
   --data-dir E:\wbot-data `
   --wechat-dir D:\WeChatData\xwechat_files `
   --allow-all-chats `
-  --watch `
   --timezone Asia/Shanghai `
   --browser
 ```
-在 **「实时监控与告警」** 页面中可以：
-1. 添加多个 **微信会话**（群聊/私聊/个人备忘）以及任意 **网页 / RSS / Atom / GitHub Releases / JSON 网址**（支持立即巡检）。
-2. 配置重要信息告警规则（内置 Bug 报错、额度重置、版本发布，也可自定义关键词/正则）。
-3. 开启 **Windows 桌面弹窗提醒** 或 **浏览器通知**，重要消息到达时自动高亮并支持一键查看上下文。
+在看板中可直接使用：
+1. **「⚡ 实时监控与告警」**：添加多个微信会话与 RSS / GitHub Releases / 网页网址，命中规则自动冷却聚合去重，并支持 Windows 桌面弹窗/浏览器通知。
+2. **「◈ Ask Hub 问答与简报」**：跨所有源提问（自动 FTS5 检索 + 上下文回查，带 `[#ID]` 引用）并一键生成每日/每周跨源情报简报。
+3. **「✦ Bug 与待办看板」**：管理持久化 Bug/TODO 状态（待处理 → 已完成 / 忽略），支持手工新增。
+4. **环境诊断**：运行 `node bin\wbot.js doctor --python ... --data-dir ... --wechat-dir ...` 一键排查 Python 依赖、数据库 FTS5 与微信账号识别状态。
 
 ---
 

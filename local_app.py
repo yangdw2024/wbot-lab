@@ -12,13 +12,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from ai_summary import llm_config, summarize_range
+from ai_summary import ask_hub, llm_config, summarize_range
+from adapters import import_via_adapter
 from auto_reports import AutoReports
+from briefing import generate_briefing, list_briefings
 from core import (
-    backup_database, connect, daily_report, export_messages, extract_action_items,
-    get_chat_context, get_report_timezone, groups, import_data, list_alerts,
-    load_topics, mark_alerts_read, member_profile, save_custom_topics,
-    save_screen_capture, screen_search, screen_summary, search, stats,
+    backup_database, connect, create_manual_action_item, daily_report,
+    export_messages, extract_action_items, get_chat_context, get_report_timezone,
+    groups, import_data, list_alerts, list_conflicts, load_topics,
+    manage_action_items, mark_alerts_read, member_profile, resolve_conflict,
+    save_custom_topics, save_screen_capture, screen_search, screen_summary,
+    search, stats, update_action_item,
 )
 from monitor import IntelligenceMonitor
 from report_export import export_all_reports
@@ -30,7 +34,7 @@ from sources import (
 from visual_boards import build_boards, export_boards_html
 from wechat_source import (
     TARGET_GROUP, allow_any_chat, get_authorized_chats,
-    list_wechat_chats, sync_target_chat,
+    list_wechat_chats, sync_batch_chats, sync_target_chat,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -359,8 +363,19 @@ class Handler(BaseHTTPRequestHandler):
                         limit=min(int(q.get('limit', '100')), 500),
                     )
                 elif p.path == '/api/conflicts':
-                    rows = [dict(r) for r in db.execute('SELECT * FROM sync_conflicts ORDER BY id DESC LIMIT 100')]
-                    result = {'conflicts': rows}
+                    result = list_conflicts(db, resolution=q.get('resolution', ''), limit=min(int(q.get('limit', '100')), 500))
+                elif p.path == '/api/action-items':
+                    result = manage_action_items(
+                        db,
+                        group=q.get('group', ''),
+                        chat_type=q.get('chat_type', ''),
+                        category=q.get('category', ''),
+                        status=q.get('status', ''),
+                        keyword=q.get('keyword', ''),
+                        limit=min(int(q.get('limit', '100')), 500),
+                    )
+                elif p.path == '/api/briefings':
+                    result = {'briefings': list_briefings(db, limit=min(int(q.get('limit', '20')), 100))}
                 elif p.path == '/api/alerts':
                     result = list_alerts(
                         db,
@@ -414,10 +429,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self._valid_host():
             return self.respond({'error': '无效的本机地址'}, 403)
         allowed = (
-            '/api/import', '/api/demo', '/api/wechat/start', '/api/wechat/save',
-            '/api/wechat/chats', '/api/backup', '/api/reports/start',
+            '/api/import', '/api/adapters/import', '/api/demo', '/api/wechat/start', '/api/wechat/save',
+            '/api/wechat/chats', '/api/wechat/sync-batch', '/api/backup', '/api/reports/start',
             '/api/history/start', '/api/auto/config', '/api/topics',
-            '/api/ai/summarize', '/api/boards/export', '/api/monitor/config',
+            '/api/ai/summarize', '/api/ask', '/api/briefings/generate',
+            '/api/action-items/create', '/api/action-items/update', '/api/conflicts/resolve',
+            '/api/boards/export', '/api/monitor/config',
             '/api/sources/add', '/api/sources/toggle', '/api/sources/remove',
             '/api/sources/poll', '/api/alert-rules', '/api/alerts/read',
             '/api/shutdown',
@@ -436,6 +453,43 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('请求必须是 JSON 对象')
             if self.path == '/api/wechat/chats':
                 return self.respond(list_wechat_chats())
+            if self.path == '/api/wechat/sync-batch':
+                chats = obj.get('chats') or []
+                return self.respond(sync_batch_chats(chats, incremental=bool(obj.get('incremental', True))))
+            if self.path == '/api/adapters/import':
+                db = connect()
+                return self.respond(import_via_adapter(db, obj.get('format', ''), obj.get('data', ''), group_name=obj.get('group', '')))
+            if self.path == '/api/ask':
+                db = connect()
+                return self.respond(ask_hub(
+                    db, obj.get('question', ''),
+                    group=obj.get('group', ''), chat_type=obj.get('chat_type', ''),
+                    start=obj.get('start', ''), end=obj.get('end', ''),
+                    top_k=int(obj.get('top_k', 25)), allow_remote=bool(obj.get('allow_remote', False)),
+                ))
+            if self.path == '/api/briefings/generate':
+                db = connect()
+                return self.respond(generate_briefing(
+                    db, period=obj.get('period', 'day'), anchor=obj.get('anchor', ''),
+                    group=obj.get('group', ''), use_llm=bool(obj.get('use_llm', False)),
+                    allow_remote=bool(obj.get('allow_remote', False)),
+                ))
+            if self.path == '/api/action-items/create':
+                db = connect()
+                return self.respond(create_manual_action_item(
+                    db, title=obj.get('title', ''), category=obj.get('category', 'todo'),
+                    priority=obj.get('priority', 'medium'), group=obj.get('group', '个人待办'),
+                    note=obj.get('note', ''),
+                ))
+            if self.path == '/api/action-items/update':
+                db = connect()
+                return self.respond(update_action_item(
+                    db, obj.get('id'), status=obj.get('status'),
+                    priority=obj.get('priority'), note=obj.get('note'), title=obj.get('title'),
+                ))
+            if self.path == '/api/conflicts/resolve':
+                db = connect()
+                return self.respond(resolve_conflict(db, obj.get('id'), obj.get('action', '')))
             if self.path == '/api/wechat/start':
                 return self.respond(JOBS.start(obj.get('group', ''), obj.get('delay', 10)))
             if self.path == '/api/wechat/save':
@@ -534,7 +588,7 @@ def main():
     except OSError as exc:
         print('所选端口可能被占用：', exc)
         sys.exit(1)
-    print(f'\nW-BOT Lab v0.3.0 已启动：http://127.0.0.1:{port}')
+    print(f'\nW-BOT Hub v0.4.0 已启动：http://127.0.0.1:{port}')
     print(f'当前报告时区：{get_report_timezone()}')
     print('请在浏览器打开上面的本机地址；按 Ctrl+C 退出。\n')
     AUTO_REPORTS.start()

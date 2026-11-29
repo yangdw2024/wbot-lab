@@ -55,7 +55,7 @@ def _markdown(report):
     return '\n'.join(lines)
 
 
-def export_all_reports(conn, group, destination=None):
+def export_all_reports(conn, group, destination=None, *, since_date=None):
     """Write reports for active periods under a new directory, using one DB snapshot."""
     if conn.in_transaction:
         raise ValueError('数据库已有未提交事务，无法建立报告快照')
@@ -65,9 +65,19 @@ def export_all_reports(conn, group, destination=None):
         coverage = data_coverage(conn, group)
         if not coverage['available_messages']:
             raise ValueError('该会话没有已收录消息，暂时无法生成周期报告')
-        days = [row[0] for row in conn.execute(
-            'SELECT DISTINCT substr(ts,1,10) FROM messages WHERE group_name=? ORDER BY 1', (group.strip(),)
-        )]
+        if since_date:
+            days = [row[0] for row in conn.execute(
+                'SELECT DISTINCT substr(ts,1,10) FROM messages WHERE group_name=? AND substr(ts,1,10)>=? ORDER BY 1',
+                (group.strip(), str(since_date)),
+            )]
+            if not days:
+                days = [row[0] for row in conn.execute(
+                    'SELECT DISTINCT substr(ts,1,10) FROM messages WHERE group_name=? ORDER BY 1', (group.strip(),)
+                )]
+        else:
+            days = [row[0] for row in conn.execute(
+                'SELECT DISTINCT substr(ts,1,10) FROM messages WHERE group_name=? ORDER BY 1', (group.strip(),)
+            )]
         periods = {name: {} for name in ('day', 'week', 'month', 'year')}
         for day in days:
             for name in periods:

@@ -14,6 +14,8 @@ assert(run.stdout.includes('--data-dir'));
 assert(run.stdout.includes('--chat'));
 assert(run.stdout.includes('--timezone'));
 assert(run.stdout.includes('boards'));
+assert(run.stdout.includes('doctor'));
+assert(run.stdout.includes('tray'));
 
 run = invoke('--data-dir', 'relative-path');
 assert.notStrictEqual(run.status, 0);

@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from core import DATA_ROOT, connect
+from core import DATA_ROOT, connect, get_chat_watermark
 from reports import data_coverage
 from wechat_ingest import ingest_wechat_rows
 
@@ -105,7 +105,7 @@ def list_wechat_chats() -> dict:
     }
 
 
-def sync_target_chat(chat, *, allow_any=None, conflict_policy='abort'):
+def sync_target_chat(chat, *, allow_any=None, conflict_policy='abort', incremental: bool = True):
     chat = (chat or '').strip()
     if not chat:
         raise ValueError('请指定要读取的会话名称或微信号/群 ID')
@@ -119,7 +119,7 @@ def sync_target_chat(chat, *, allow_any=None, conflict_policy='abort'):
     if not os.environ.get('WBOT_WECHAT_DIR', '').strip():
         raise ValueError('请先通过 --wechat-dir 指定微信本地数据目录')
     with _sync_lock():
-        return _sync_locked(chat, conflict_policy=conflict_policy)
+        return _sync_locked(chat, conflict_policy=conflict_policy, incremental=incremental)
 
 
 def sync_target_group(group):
@@ -127,8 +127,80 @@ def sync_target_group(group):
     return sync_target_chat(group)
 
 
-def _sync_locked(chat, *, conflict_policy='abort'):
-    result = _run_worker({'action': 'sync_chat', 'chat': chat})
+def sync_batch_chats(chats: list[str], *, allow_any=None, conflict_policy='abort', incremental: bool = True) -> dict:
+    """Sync multiple chats in one WeChat snapshot + single decryption pass."""
+    clean_chats = list(dict.fromkeys(str(c or '').strip() for c in chats if str(c or '').strip()))
+    if not clean_chats:
+        raise ValueError('请至少指定一个要同步的会话')
+    authorized = get_authorized_chats()
+    any_allowed = allow_any_chat() if allow_any is None else bool(allow_any)
+    if not any_allowed:
+        for ch in clean_chats:
+            if not authorized or ch not in authorized:
+                raise ValueError(f'会话 {ch} 未获启动授权')
+    if not os.environ.get('WBOT_WECHAT_DIR', '').strip():
+        raise ValueError('请先通过 --wechat-dir 指定微信本地数据目录')
+
+    db = connect()
+    try:
+        batch_req = [
+            {'chat': ch, 'since_seq': get_chat_watermark(db, ch) if incremental else 0}
+            for ch in clean_chats
+        ]
+    finally:
+        db.close()
+
+    with _sync_lock():
+        res = _run_worker({'action': 'sync_batch', 'items': batch_req})
+
+    db = connect()
+    results = []
+    try:
+        for item in res.get('items', []):
+            cname = item.get('chat', '')
+            if not item.get('ok'):
+                results.append({'chat': cname, 'ok': False, 'error': item.get('error', '读取失败')})
+                continue
+            chat_id = str(item.get('chat_id') or '').strip()
+            rows = item.get('rows')
+            if not chat_id or not isinstance(rows, list) or len(rows) != item.get('source_rows'):
+                results.append({'chat': cname, 'ok': False, 'error': '读取结果数量或身份无法核对'})
+                continue
+            stored_name = cname if cname != chat_id else (item.get('display_name') or cname)
+            counts = ingest_wechat_rows(
+                db, stored_name, chat_id, rows,
+                chat_type=item.get('chat_type'), conflict_policy=conflict_policy,
+            )
+            coverage = data_coverage(db, stored_name)
+            results.append({
+                'ok': True,
+                'group': stored_name,
+                'chat': stored_name,
+                'chat_id': chat_id,
+                'chat_type': counts.get('chat_type', 'group'),
+                'source_rows': item['source_rows'],
+                'since_seq': item.get('since_seq', 0),
+                **counts,
+                'coverage': coverage,
+            })
+    finally:
+        db.close()
+    return {
+        'items': results,
+        'source_shards': res.get('source_shards', 0),
+        'wal_committed_frames': res.get('wal_committed_frames', 0),
+    }
+
+
+def _sync_locked(chat, *, conflict_policy='abort', incremental: bool = True):
+    since_seq = 0
+    if incremental:
+        db_wm = connect()
+        try:
+            since_seq = get_chat_watermark(db_wm, chat)
+        finally:
+            db_wm.close()
+    result = _run_worker({'action': 'sync_chat', 'chat': chat, 'since_seq': since_seq})
     chat_id = str(result.get('chat_id') or result.get('group_id') or '').strip()
     if not chat_id or (result.get('chat', result.get('group')) != chat):
         raise RuntimeError('读取结果的会话身份无法确认，未导入')
@@ -154,6 +226,7 @@ def _sync_locked(chat, *, conflict_policy='abort'):
         'source_shards': result['source_shards'],
         'matched_shards': result['matched_shards'],
         'wal_committed_frames': result['wal_committed_frames'],
+        'since_seq': since_seq,
         **counts,
         'coverage': coverage,
         'note': '只导入本机快照中的目标会话；未同步到本机的历史、媒体正文及无法解析的信息可能缺失。',

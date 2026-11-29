@@ -575,7 +575,7 @@ class HttpWorkflowTests(unittest.TestCase):
 class McpProcessTests(unittest.TestCase):
     def test_invalid_frame_then_utf8_tools_list(self):
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
-            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'mcp_server.py'):
+            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'mcp_server.py'):
                 shutil.copy2(ROOT / name, Path(tmp) / name)
             env = os.environ.copy()
             env.pop('PYTHONIOENCODING', None)
@@ -588,13 +588,13 @@ class McpProcessTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors='replace'))
             responses = [json.loads(line) for line in proc.stdout.decode('utf-8').splitlines()]
             self.assertEqual(responses[0]['error']['code'], -32700)
-            self.assertEqual(len(responses[2]['result']['tools']), 14)
+            self.assertEqual(len(responses[2]['result']['tools']), 18)
 
     def test_real_mcp_sdk_period_report(self):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
-            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'mcp_server.py'):
+            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'mcp_server.py'):
                 shutil.copy2(ROOT / name, Path(tmp) / name)
             async def run_client():
                 params=StdioServerParameters(command=sys.executable,args=['-B',str(Path(tmp)/'mcp_server.py')],
@@ -604,7 +604,7 @@ class McpProcessTests(unittest.TestCase):
                     async with ClientSession(reader,writer,read_timeout_seconds=15) as session:
                         await session.initialize()
                         listing=await session.list_tools()
-                        self.assertEqual(len(listing.tools),14)
+                        self.assertEqual(len(listing.tools),18)
                         response=await session.call_tool('get_period_report',{'group':'测试群','period':'year','anchor':'2026-11-20'})
                         self.assertFalse(response.is_error)
                         result=json.loads(response.content[0].text)
@@ -633,7 +633,26 @@ class UpgradeFeatureTests(unittest.TestCase):
         res2 = wechat_ingest.ingest_wechat_rows(self.db, '合成个人备忘', 'wxid_self_01', [new_row, changed_row], chat_type='self')
         self.assertEqual((res2['added'], res2['conflicts'], res2['conflict_aborted']), (0, 1, True))
         self.assertEqual(core.stats(self.db, '合成个人备忘')['total'], 1)
-        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM sync_conflicts').fetchone()[0], 1)
+        conflicts = core.list_conflicts(self.db, resolution='open')
+        self.assertEqual(conflicts['open_count'], 1)
+        core.resolve_conflict(self.db, conflicts['conflicts'][0]['id'], 'accept_new')
+        self.assertEqual(core.list_conflicts(self.db, resolution='open')['open_count'], 0)
+
+    def test_alert_cooldown_and_sort_seq_watermark(self):
+        from monitor import evaluate_alerts
+        msgs = [
+            {'id': 101, 'group_name': '群A', 'chat_type': 'group', 'sender': '甲', 'ts': '2026-11-28 10:00:00', 'content': 'bug: 接口返回 502 超时', 'content_status': 'provided_text'},
+            {'id': 102, 'group_name': '群B', 'chat_type': 'group', 'sender': '乙', 'ts': '2026-11-28 10:02:00', 'content': 'bug: 接口返回 502 超时', 'content_status': 'provided_text'},
+        ]
+        triggered = evaluate_alerts(self.db, msgs, cooldown_sec=1800)
+        self.assertEqual(len(triggered), 1)
+        row = self.db.execute('SELECT hit_count FROM alerts WHERE id=?', (triggered[0]['id'],)).fetchone()
+        self.assertEqual(row['hit_count'], 2)
+
+        row_seq = {'shard': 'message_0.db', 'local_id': 5, 'sort_seq': 888, 'type': '文本', 'create_time': 1767225600, 'sender_username': 'u1', 'sender_name': '测试者', 'content': 'hello'}
+        res = wechat_ingest.ingest_wechat_rows(self.db, '高水位测试', 'room888@chatroom', [row_seq])
+        self.assertEqual(res['max_sort_seq'], 888)
+        self.assertEqual(core.get_chat_watermark(self.db, 'room888@chatroom'), 888)
 
     def test_regex_search_context_action_items_and_timezone(self):
         with mock.patch.dict(os.environ, {'WBOT_TIMEZONE': 'America/Phoenix'}):
@@ -680,7 +699,7 @@ class UpgradeFeatureTests(unittest.TestCase):
                 return [(NoCloseProxy(msg_db), msg_table)] if user == 'wxid_self_01' else []
             def _shard_maps(self, tables):
                 return {'message_0.db': {1: 'wxid_self_01'}}
-            def _shard_rows(self, tables, ext, order_ext=''):
+            def _shard_rows(self, tables, ext, params=(), order_ext=''):
                 return [{'local_id': 1, 'local_type': 1, 'real_sender_id': 1, 'create_time': 1767225600,
                          'message_content': 'bug note', 'compress_content': None, 'sort_seq': 1, 'shard': 'message_0.db'}]
             def _msg_row_to_dict(self, row, maps):

@@ -5,12 +5,14 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const usage = `W-BOT Lab — Windows local WeChat chat analytics & MCP
+const usage = `W-BOT Hub (wbot-lab) — Windows local chat & intelligence hub
 
 Usage:
-  wbot-lab --data-dir ABSOLUTE_PATH [--python PATH] [--chat NAME]... [--group NAME] [--allow-all-chats] [--wechat-dir ABSOLUTE_PATH] [--timezone IANA_TZ] [--auto] [--browser] [--port PORT]
-  wbot-lab mcp --data-dir ABSOLUTE_PATH [--python PATH] [--timezone IANA_TZ] [--wechat-dir ABSOLUTE_PATH] [--allow-all-chats] [--enable-live-sync]
-  wbot-lab boards --data-dir ABSOLUTE_PATH [--python PATH] [--chat NAME] [--out PATH] [--anonymize] [--timezone IANA_TZ]
+  wbot-hub --data-dir ABSOLUTE_PATH [--python PATH] [--chat NAME]... [--group NAME] [--allow-all-chats] [--wechat-dir ABSOLUTE_PATH] [--timezone IANA_TZ] [--auto] [--watch] [--browser] [--port PORT]
+  wbot-hub mcp --data-dir ABSOLUTE_PATH [--python PATH] [--timezone IANA_TZ] [--wechat-dir ABSOLUTE_PATH] [--allow-all-chats] [--enable-live-sync]
+  wbot-hub boards --data-dir ABSOLUTE_PATH [--python PATH] [--chat NAME] [--out PATH] [--anonymize] [--timezone IANA_TZ]
+  wbot-hub doctor --data-dir ABSOLUTE_PATH [--python PATH] [--wechat-dir ABSOLUTE_PATH] [--timezone IANA_TZ]
+  wbot-hub tray --data-dir ABSOLUTE_PATH [--python PATH] [--wechat-dir ABSOLUTE_PATH] [--allow-all-chats] [--timezone IANA_TZ] [--browser] [--port PORT]
 
 --data-dir         Required writable location for analysis DB, temporary files and reports.
 --python           Existing Python 3.10+ executable; alternatively set WBOT_PYTHON.
@@ -42,7 +44,7 @@ function main(argv) {
     return;
   }
   let mode = 'web';
-  if (argv[0] === 'mcp' || argv[0] === 'boards') { mode = argv[0]; argv = argv.slice(1); }
+  if (['mcp', 'boards', 'doctor', 'tray'].includes(argv[0])) { mode = argv[0]; argv = argv.slice(1); }
   const args = {};
   const chats = [];
   const valueFlags = new Set(['--data-dir', '--python', '--group', '--chat', '--wechat-dir', '--port', '--timezone', '--out']);
@@ -74,6 +76,7 @@ function main(argv) {
   if (args['--port'] && (!/^\d+$/.test(args['--port']) || Number(args['--port']) < 1 || Number(args['--port']) > 65535)) return fail('--port must be an integer from 1 to 65535.');
   if (mode === 'mcp' && (args['--auto'] || args['--browser'] || args['--port'])) return fail('mcp mode does not accept --auto, --browser, or --port.');
   if (mode === 'boards' && (args['--auto'] || args['--browser'] || args['--port'])) return fail('boards mode does not accept --auto, --browser, or --port.');
+  if (mode === 'doctor' && (args['--auto'] || args['--browser'] || args['--port'])) return fail('doctor mode does not accept --auto, --browser, or --port.');
 
   const runtime = path.join(path.resolve(data), 'runtime');
   const temp = path.join(runtime, 'tmp');
@@ -101,7 +104,11 @@ function main(argv) {
   if (args['--watch']) env.WBOT_MONITOR = '1';
   if (args['--port']) env.WBOT_PORT = args['--port'];
   const python = args['--python'] || process.env.WBOT_PYTHON || 'python';
-  const script = path.join(root, mode === 'mcp' ? 'mcp_server.py' : (mode === 'boards' ? 'visual_boards.py' : 'local_app.py'));
+  let scriptName = 'local_app.py';
+  if (mode === 'mcp') scriptName = 'mcp_server.py';
+  else if (mode === 'boards') scriptName = 'visual_boards.py';
+  else if (mode === 'doctor' || mode === 'tray') scriptName = 'tray_app.py';
+  const script = path.join(root, scriptName);
   const childArgs = ['-B', '-u', script];
   if (mode === 'web' && args['--browser']) childArgs.push('--browser');
   if (mode === 'boards') {
@@ -109,6 +116,12 @@ function main(argv) {
     if (group) childArgs.push('--group', group);
     if (args['--out']) childArgs.push('--out', args['--out']);
     if (args['--anonymize']) childArgs.push('--anonymize');
+  } else if (mode === 'doctor') {
+    childArgs.push('doctor');
+    if (wechat) childArgs.push('--wechat-dir', wechat);
+  } else if (mode === 'tray') {
+    childArgs.push('tray', '--port', args['--port'] || '8765');
+    if (args['--browser']) childArgs.push('--browser');
   }
   const child = spawn(python, childArgs, { stdio: 'inherit', cwd: root, env, windowsHide: true });
   child.on('error', error => { process.stderr.write('Unable to start Python: ' + error.message + '\n'); process.exitCode = 1; });

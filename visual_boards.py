@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 from core import (
     _build_query_clauses, connect, extract_action_items,
-    get_report_timezone, load_topics, topic_counts,
+    get_report_timezone, load_topics,
 )
 
 TECH_TERMS = [
@@ -44,16 +44,10 @@ def build_boards(
     top_n: int = 20,
     anonymize: bool = False,
 ) -> dict:
-    """Compute multi-dimensional leaderboards and chart series from stored messages."""
+    """Compute multi-dimensional leaderboards using SQL aggregates + streaming cursor."""
     top_n = min(max(int(top_n), 5), 100)
     cond, values = _build_query_clauses(group, '', '', '', start, end, chat_type, '')
     where = 'WHERE ' + ' AND '.join(cond) if cond else ''
-    sql = (
-        'SELECT id, group_name, chat_id, chat_type, sender, sender_identity, '
-        'ts, content, kind, content_status '
-        f'FROM messages {where} ORDER BY ts ASC, id ASC'
-    )
-    rows = [dict(r) for r in conn.execute(sql, values)]
     tz = get_report_timezone()
     salt = secrets.token_hex(4) if anonymize else ''
     mask_map: dict[str, str] = {}
@@ -65,94 +59,122 @@ def build_boards(
             mask_map[raw] = _mask_sender(raw, salt)
         return mask_map[raw]
 
-    total = len(rows)
-    text_rows = [r for r in rows if r.get('content_status') == 'provided_text']
-    daily_counter: Counter[str] = Counter()
-    hour_counter: Counter[str] = Counter()
+    agg = conn.execute(
+        'SELECT COUNT(*) AS total, '
+        "SUM(CASE WHEN content_status='provided_text' THEN 1 ELSE 0 END) AS text_total, "
+        'COUNT(DISTINCT sender) AS unique_members, MIN(ts) AS min_ts, MAX(ts) AS max_ts '
+        f'FROM messages {where}',
+        values,
+    ).fetchone()
+    total = int(agg['total'] or 0)
+    text_total = int(agg['text_total'] or 0)
+    unique_members = int(agg['unique_members'] or 0)
+
+    daily_rows = conn.execute(
+        f'SELECT substr(ts,1,10) AS day, COUNT(*) AS cnt FROM messages {where} '
+        'GROUP BY substr(ts,1,10) ORDER BY day ASC',
+        values,
+    ).fetchall()
+    daily_series = [{'day': r['day'], 'count': r['cnt']} for r in daily_rows if r['day']]
+    peak_days = sorted(daily_series, key=lambda x: (-x['count'], x['day']))[:10]
+
+    hour_rows = conn.execute(
+        f'SELECT substr(ts,12,2) AS hr, COUNT(*) AS cnt FROM messages {where} GROUP BY substr(ts,12,2)',
+        values,
+    ).fetchall()
+    hour_map = {r['hr']: r['cnt'] for r in hour_rows if r['hr']}
+    hourly_heatmap = [{'hour': f'{h:02d}', 'count': int(hour_map.get(f'{h:02d}', 0))} for h in range(24)]
+
     weekday_counter: Counter[int] = Counter()
-    kind_counter: Counter[str] = Counter()
-    member_stats: dict[str, dict] = {}
+    for d in daily_series:
+        try:
+            wd = datetime.strptime(d['day'], '%Y-%m-%d').weekday()
+            weekday_counter[wd] += d['count']
+        except ValueError:
+            pass
+    weekday_board = [{'weekday': _WEEKDAYS[i], 'index': i, 'count': weekday_counter.get(i, 0)} for i in range(7)]
+
+    kind_board = [
+        {
+            'kind': r['kind'] or '未知',
+            'count': r['cnt'],
+            'share_pct': round(r['cnt'] / total * 100, 2) if total else 0.0,
+        }
+        for r in conn.execute(
+            f'SELECT kind, COUNT(*) AS cnt FROM messages {where} GROUP BY kind ORDER BY cnt DESC',
+            values,
+        )
+    ]
+
+    member_rows = conn.execute(
+        'SELECT sender, COUNT(*) AS cnt, '
+        "SUM(CASE WHEN content_status='provided_text' THEN 1 ELSE 0 END) AS text_cnt, "
+        "SUM(CASE WHEN content_status='provided_text' THEN LENGTH(content) ELSE 0 END) AS chars, "
+        'COUNT(DISTINCT substr(ts,1,10)) AS active_days, '
+        'MIN(ts) AS first_ts, MAX(ts) AS last_ts '
+        f'FROM messages {where} GROUP BY sender ORDER BY cnt DESC, sender ASC LIMIT ?',
+        values + [top_n],
+    ).fetchall()
+    member_board = [
+        {
+            'name': display_sender(r['sender'] or '未知发送者'),
+            'count': r['cnt'],
+            'share_pct': round(r['cnt'] / total * 100, 2) if total else 0.0,
+            'active_days': r['active_days'],
+            'text_count': int(r['text_cnt'] or 0),
+            'avg_len': round((r['chars'] or 0) / r['text_cnt'], 1) if r['text_cnt'] else 0.0,
+            'first_ts': r['first_ts'],
+            'last_ts': r['last_ts'],
+        }
+        for r in member_rows
+    ]
+
+    # Stream text messages in batches for keyword/topic/domain boards without loading entire DB into RAM
+    topics_dict = load_topics()
+    topics_lower = {k: [w.lower() for w in v] for k, v in topics_dict.items()}
+    terms_lower = [(term, term.lower()) for term in TECH_TERMS]
+    topic_counter: Counter[str] = Counter()
+    topic_examples: dict[str, list[dict]] = defaultdict(list)
     term_counter: Counter[str] = Counter()
     domain_counter: Counter[str] = Counter()
     domain_examples: dict[str, list[dict]] = defaultdict(list)
 
-    for r in rows:
-        ts = r['ts'] or ''
-        day = ts[:10]
-        hour = ts[11:13] if len(ts) >= 13 else ''
-        if day:
-            daily_counter[day] += 1
-            try:
-                wd = datetime.strptime(day, '%Y-%m-%d').weekday()
-                weekday_counter[wd] += 1
-            except ValueError:
-                pass
-        if hour.isdigit():
-            hour_counter[hour] += 1
-        kind_counter[r['kind'] or '未知'] += 1
-
-        sender = display_sender(r['sender'] or '未知发送者')
-        ms = member_stats.get(sender)
-        if ms is None:
-            ms = {
-                'name': sender,
-                'count': 0,
-                'text_count': 0,
-                'chars': 0,
-                'days': set(),
-                'first_ts': ts,
-                'last_ts': ts,
-            }
-            member_stats[sender] = ms
-        ms['count'] += 1
-        if day:
-            ms['days'].add(day)
-        if ts:
-            ms['last_ts'] = ts
-
-        if r.get('content_status') == 'provided_text':
+    text_cond = list(cond) + ["content_status='provided_text'"]
+    text_where = 'WHERE ' + ' AND '.join(text_cond)
+    cursor = conn.execute(
+        f'SELECT id, sender, ts, content FROM messages {text_where} ORDER BY ts ASC, id ASC',
+        values,
+    )
+    while True:
+        chunk = cursor.fetchmany(2000)
+        if not chunk:
+            break
+        for r in chunk:
             content = r['content'] or ''
-            ms['text_count'] += 1
-            ms['chars'] += len(content)
             lower = content.lower()
-            for term in TECH_TERMS:
-                if term.lower() in lower:
+            sender = display_sender(r['sender'] or '未知发送者')
+            for term, term_low in terms_lower:
+                if term_low in lower:
                     term_counter[term] += 1
-            for url in _URL_RE.findall(content):
-                host = (urlparse(url).hostname or '').lower().lstrip('www.')
-                if host:
-                    domain_counter[host] += 1
-                    if len(domain_examples[host]) < 3:
-                        domain_examples[host].append({
-                            'id': r['id'], 'ts': ts, 'sender': sender, 'url': url[:180],
+            for tname, words in topics_lower.items():
+                if any(w in lower for w in words):
+                    topic_counter[tname] += 1
+                    if len(topic_examples[tname]) < 3:
+                        topic_examples[tname].append({
+                            'id': r['id'], 'sender': sender,
+                            'ts': r['ts'], 'content': content[:180],
                         })
+            if 'http://' in lower or 'https://' in lower:
+                for url in _URL_RE.findall(content):
+                    host = (urlparse(url).hostname or '').lower().lstrip('www.')
+                    if host:
+                        domain_counter[host] += 1
+                        if len(domain_examples[host]) < 3:
+                            domain_examples[host].append({
+                                'id': r['id'], 'ts': r['ts'], 'sender': sender, 'url': url[:180],
+                            })
 
-    member_board = []
-    for item in sorted(member_stats.values(), key=lambda x: (-x['count'], x['name']))[:top_n]:
-        member_board.append({
-            'name': item['name'],
-            'count': item['count'],
-            'share_pct': round(item['count'] / total * 100, 2) if total else 0.0,
-            'active_days': len(item['days']),
-            'text_count': item['text_count'],
-            'avg_len': round(item['chars'] / item['text_count'], 1) if item['text_count'] else 0.0,
-            'first_ts': item['first_ts'],
-            'last_ts': item['last_ts'],
-        })
-
-    daily_series = [{'day': d, 'count': c} for d, c in sorted(daily_counter.items())]
-    peak_days = [{'day': d, 'count': c} for d, c in daily_counter.most_common(10)]
-    hourly_heatmap = [{'hour': f'{h:02d}', 'count': hour_counter.get(f'{h:02d}', 0)} for h in range(24)]
-    weekday_board = [{'weekday': _WEEKDAYS[i], 'index': i, 'count': weekday_counter.get(i, 0)} for i in range(7)]
-    kind_board = [
-        {'kind': k, 'count': c, 'share_pct': round(c / total * 100, 2) if total else 0.0}
-        for k, c in kind_counter.most_common()
-    ]
-    topic_board = topic_counts(rows, load_topics())
-    if anonymize:
-        for t in topic_board:
-            for ex in t.get('examples', []):
-                ex['sender'] = display_sender(ex.get('sender', ''))
+    topic_board = [{'topic': k, 'count': v, 'examples': topic_examples[k]} for k, v in topic_counter.most_common()]
     term_board = [{'term': k, 'count': c} for k, c in term_counter.most_common(25)]
     domain_board = [
         {'domain': dom, 'count': cnt, 'examples': domain_examples[dom]}
@@ -164,25 +186,30 @@ def build_boards(
         for item in actions['items']:
             item['sender'] = display_sender(item.get('sender', ''))
 
-    active_days = len(daily_counter)
+    active_days = len(daily_series)
     peak_day = peak_days[0] if peak_days else None
     peak_hour = max(hourly_heatmap, key=lambda x: x['count']) if hourly_heatmap else None
+    chat_type_val = chat_type
+    if not chat_type_val and group:
+        row_ct = conn.execute(f'SELECT chat_type FROM messages {where} LIMIT 1', values).fetchone()
+        chat_type_val = row_ct['chat_type'] if row_ct else 'mixed'
+
     return {
         'group': group or '全部会话',
-        'chat_type': chat_type or (rows[0]['chat_type'] if rows and group else 'mixed'),
+        'chat_type': chat_type_val or 'mixed',
         'timezone': tz,
         'anonymized': anonymize,
         'generated_at': datetime.now().astimezone().isoformat(timespec='seconds'),
         'summary': {
             'total_messages': total,
-            'text_messages': len(text_rows),
-            'nontext_messages': total - len(text_rows),
-            'text_ratio_pct': round(len(text_rows) / total * 100, 1) if total else 0.0,
-            'unique_members': len(member_stats),
+            'text_messages': text_total,
+            'nontext_messages': total - text_total,
+            'text_ratio_pct': round(text_total / total * 100, 1) if total else 0.0,
+            'unique_members': unique_members,
             'active_days': active_days,
             'avg_per_day': round(total / active_days, 1) if active_days else 0.0,
-            'from_ts': rows[0]['ts'] if rows else None,
-            'to_ts': rows[-1]['ts'] if rows else None,
+            'from_ts': agg['min_ts'],
+            'to_ts': agg['max_ts'],
             'peak_day': peak_day,
             'peak_hour': peak_hour,
             'unique_domains': len(domain_counter),
@@ -366,7 +393,7 @@ code{{font-size:12px;color:#334155;word-break:break-all}}
 <div class="wrap">
   <header class="hero">
     <div>
-      <span class="pill">W-BOT LAB · LOCAL VISUAL BOARDS</span>
+      <span class="pill">W-BOT HUB · LOCAL VISUAL BOARDS</span>
       <h1>{html.escape(title)}</h1>
       <p>覆盖范围：{html.escape(str(s['from_ts'] or '无'))} 至 {html.escape(str(s['to_ts'] or '无'))} · 时区：{html.escape(boards['timezone'])} · 生成于 {html.escape(boards['generated_at'])}</p>
     </div>
@@ -433,10 +460,10 @@ def export_boards_html(conn, group: str = '', *, destination=None, chat_type: st
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Generate W-BOT Lab visual boards HTML.')
+    parser = argparse.ArgumentParser(description='Generate W-BOT Hub visual boards HTML.')
     parser.add_argument('--data-dir', required=True, help='Absolute path to W-BOT data directory')
     parser.add_argument('--group', default='', help='Target chat/group name (empty for all)')
-    parser.add_argument('--chat-type', default='', help='Optional filter: group/private/self/service')
+    parser.add_argument('--chat-type', default='', help='Optional filter: group/private/self/service/web_feed')
     parser.add_argument('--out', default='', help='Output HTML file path or directory')
     parser.add_argument('--anonymize', action='store_true', help='Mask sender names in exported HTML')
     args = parser.parse_args()

@@ -5,6 +5,7 @@ import hashlib
 import html
 import ipaddress
 import json
+import os
 import re
 import socket
 import urllib.error
@@ -15,7 +16,10 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from core import get_report_timezone
+from core import (
+    get_report_timezone, sync_action_items_for_rows,
+    tokenize_cjk_bigrams, upsert_chat_meta,
+)
 
 
 class _TextExtractor(HTMLParser):
@@ -205,22 +209,50 @@ def parse_web_payload(url: str, raw_bytes: bytes, content_type: str = '', parser
 
 
 def fetch_and_ingest_web_source(conn, source: dict, *, opener=None, allow_local: bool = False) -> dict:
-    """Fetch one user-configured web source and insert only unseen items."""
+    """Fetch one user-configured web source with ETag/Last-Modified support and insert unseen items."""
     url = str(source.get('target') or '').strip()
     source_name = str(source.get('name') or url).strip()
     parser = str(source.get('parser') or 'auto')
     _check_safe_remote_url(url, allow_local=allow_local)
 
-    req = urllib.request.Request(
-        url,
-        headers={'User-Agent': 'WBOT-Lab/0.3 (Local Intelligence Reader)'},
-        method='GET',
-    )
+    headers = {'User-Agent': 'WBOT-Hub/1.0 (Local Intelligence Reader)'}
+    if source.get('etag'):
+        headers['If-None-Match'] = str(source['etag'])
+    if source.get('last_modified'):
+        headers['If-Modified-Since'] = str(source['last_modified'])
+    auth_env = str(source.get('auth_env') or '').strip()
+    if auth_env:
+        token_val = os.environ.get(auth_env, '').strip()
+        if token_val:
+            headers['Authorization'] = token_val if ' ' in token_val else f'Bearer {token_val}'
+
+    req = urllib.request.Request(url, headers=headers, method='GET')
     open_fn = opener or urllib.request.urlopen
+    new_etag = source.get('etag')
+    new_last_mod = source.get('last_modified')
     try:
         with open_fn(req, timeout=20) as resp:
-            ctype = resp.headers.get('Content-Type', '') if getattr(resp, 'headers', None) else ''
+            if getattr(resp, 'status', 200) == 304:
+                return {
+                    'source_id': source.get('id'), 'name': source_name, 'url': url,
+                    'not_modified': True, 'fetched': 0, 'added': 0, 'duplicates': 0, 'new_rows': [],
+                    'etag': new_etag, 'last_modified': new_last_mod,
+                }
+            hdrs = getattr(resp, 'headers', None)
+            ctype = hdrs.get('Content-Type', '') if hdrs else ''
+            if hdrs and hdrs.get('ETag'):
+                new_etag = hdrs.get('ETag')
+            if hdrs and hdrs.get('Last-Modified'):
+                new_last_mod = hdrs.get('Last-Modified')
             raw_bytes = resp.read(2 * 1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 304:
+            return {
+                'source_id': source.get('id'), 'name': source_name, 'url': url,
+                'not_modified': True, 'fetched': 0, 'added': 0, 'duplicates': 0, 'new_rows': [],
+                'etag': new_etag, 'last_modified': new_last_mod,
+            }
+        raise RuntimeError(f'抓取网址失败 ({url})：HTTP {exc.code}') from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f'抓取网址失败 ({url})：{exc}') from exc
 
@@ -242,31 +274,41 @@ def fetch_and_ingest_web_source(conn, source: dict, *, opener=None, allow_local:
             content = str(item.get('content') or '').strip()
             if not content:
                 continue
+            fts_tok = tokenize_cjk_bigrams(content)
             cur = conn.execute(
-                'INSERT OR IGNORE INTO messages(digest,group_name,chat_id,chat_type,sender,ts,content,kind,imported_at,source,original_timestamp,timestamp_basis,source_identity,content_status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                'INSERT OR IGNORE INTO messages(digest,group_name,chat_key,chat_id,chat_type,sender,ts,content,kind,imported_at,source,original_timestamp,timestamp_basis,source_identity,content_status,fts_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (
-                    digest, source_name, url, 'web_feed', sender, ts, content,
+                    digest, source_name, url, url, 'web_feed', sender, ts, content,
                     'web_item', imported_at, url[:255], item.get('raw_ts') or utc_iso,
-                    'web_feed_utc', source_identity, 'provided_text',
+                    'web_feed_utc', source_identity, 'provided_text', fts_tok,
                 ),
             )
             if cur.rowcount:
                 added += 1
-                new_rows.append({
+                row_obj = {
                     'id': cur.lastrowid,
                     'group_name': source_name,
+                    'chat_key': url,
                     'chat_type': 'web_feed',
                     'source_identity': source_identity,
                     'ts': ts,
                     'sender': sender,
                     'content': content,
-                })
+                    'content_status': 'provided_text',
+                }
+                new_rows.append(row_obj)
+        if new_rows:
+            sync_action_items_for_rows(conn, new_rows)
+        upsert_chat_meta(conn, url, source_name, 'web_feed', synced=True)
     return {
         'source_id': source.get('id'),
         'name': source_name,
         'url': url,
+        'not_modified': False,
         'fetched': len(parsed_items),
         'added': added,
         'duplicates': duplicates,
         'new_rows': new_rows,
+        'etag': new_etag,
+        'last_modified': new_last_mod,
     }

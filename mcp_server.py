@@ -3,9 +3,12 @@ import json
 import os
 import sys
 
+from ai_summary import ask_hub
+from briefing import generate_briefing
 from core import (
     connect, daily_report, extract_action_items, get_chat_context,
-    groups, list_alerts, member_profile, search, stats,
+    groups, list_alerts, manage_action_items, mark_alerts_read,
+    member_profile, search, stats, update_action_item,
 )
 from reports import data_coverage, messages_by_range, period_report
 from sources import load_alert_rules, load_sources
@@ -178,6 +181,63 @@ BASE_TOOLS = [
         'description': '列出当前配置的多源监控订阅（微信群聊/私聊与网页/RSS信息源）与告警规则',
         'inputSchema': {'type': 'object', 'properties': {}},
     },
+    {
+        'name': 'ask_hub',
+        'description': '跨所有已收录群聊、个人备忘与网页源进行 FTS5/上下文证据检索，并在已配置本机模型时生成严格带 [#ID] 引用的问答回答',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'question': {'type': 'string', 'description': '自然语言问题'},
+                'group': {'type': 'string'},
+                'chat_type': {'type': 'string', 'enum': ['group', 'private', 'self', 'service', 'imported', 'web_feed']},
+                'start': {'type': 'string'},
+                'end': {'type': 'string'},
+                'top_k': {'type': 'integer', 'minimum': 5, 'maximum': 60},
+            },
+            'required': ['question'],
+        },
+    },
+    {
+        'name': 'generate_briefing',
+        'description': '生成每日或每周跨信息源汇总简报（聚合群聊、个人备忘、网页订阅、告警与 Bug/待办）',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'period': {'type': 'string', 'enum': ['day', 'week']},
+                'anchor': {'type': 'string', 'description': 'YYYY-MM-DD（省略则取当天）'},
+                'group': {'type': 'string'},
+                'use_llm': {'type': 'boolean'},
+            },
+        },
+    },
+    {
+        'name': 'list_action_items',
+        'description': '列出已持久化的 Bug/TODO/代码/链接行动看板条目及状态统计',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string'},
+                'category': {'type': 'string', 'enum': ['bug', 'todo', 'idea', 'code', 'link']},
+                'status': {'type': 'string', 'enum': ['open', 'in_progress', 'done', 'ignored']},
+                'keyword': {'type': 'string'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200},
+            },
+        },
+    },
+    {
+        'name': 'update_action_item',
+        'description': '更新持久化的 Bug/待办条目状态（open/in_progress/done/ignored）、优先级或备注',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'id': {'type': 'integer', 'minimum': 1},
+                'status': {'type': 'string', 'enum': ['open', 'in_progress', 'done', 'ignored']},
+                'priority': {'type': 'string', 'enum': ['high', 'medium', 'info']},
+                'note': {'type': 'string'},
+            },
+            'required': ['id'],
+        },
+    },
 ]
 
 LIVE_SYNC_TOOLS = [
@@ -287,6 +347,29 @@ def run_tool(name, args):
             )
         if name == 'list_sources':
             return {'sources': load_sources(), 'rules': load_alert_rules()}
+        if name == 'ask_hub':
+            return ask_hub(
+                db, args.get('question', ''),
+                group=args.get('group', ''), chat_type=args.get('chat_type', ''),
+                start=args.get('start', ''), end=args.get('end', ''),
+                top_k=args.get('top_k', 25),
+            )
+        if name == 'generate_briefing':
+            return generate_briefing(
+                db, period=args.get('period', 'day'), anchor=args.get('anchor', ''),
+                group=args.get('group', ''), use_llm=bool(args.get('use_llm', False)),
+            )
+        if name == 'list_action_items':
+            return manage_action_items(
+                db, group=args.get('group', ''), category=args.get('category', ''),
+                status=args.get('status', ''), keyword=args.get('keyword', ''),
+                limit=min(int(args.get('limit', 100)), 200),
+            )
+        if name == 'update_action_item':
+            return update_action_item(
+                db, args.get('id'), status=args.get('status'),
+                priority=args.get('priority'), note=args.get('note'),
+            )
         raise ValueError('未知工具 ' + str(name))
     finally:
         db.close()

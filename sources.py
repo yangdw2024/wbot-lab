@@ -111,6 +111,7 @@ def add_source(
     target: str,
     interval_sec: int = 180,
     parser: str = 'auto',
+    auth_env: str = '',
     enabled: bool = True,
 ) -> dict:
     kind = str(kind or '').strip().lower()
@@ -126,6 +127,9 @@ def add_source(
         raise ValueError('信息源名称不能超过 120 字符')
     if parser not in ('auto', 'rss', 'html', 'json'):
         raise ValueError('网页解析模式必须是 auto、rss、html 或 json')
+    auth_env = str(auth_env or '').strip()
+    if auth_env and not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,63}', auth_env):
+        raise ValueError('auth_env 必须是合法环境变量名（仅保存变量名，不保存密钥值）')
     interval_sec = min(max(int(interval_sec), 30), 86400)
     items = load_sources()
     for item in items:
@@ -133,6 +137,8 @@ def add_source(
             item['name'] = name
             item['interval_sec'] = interval_sec
             item['parser'] = parser
+            if auth_env:
+                item['auth_env'] = auth_env
             item['enabled'] = bool(enabled)
             save_sources(items)
             return item
@@ -142,6 +148,9 @@ def add_source(
         'name': name,
         'target': target,
         'parser': parser if kind == 'web' else 'wechat',
+        'auth_env': auth_env,
+        'etag': '',
+        'last_modified': '',
         'enabled': bool(enabled),
         'interval_sec': interval_sec,
         'created_at': datetime.now().astimezone().isoformat(timespec='seconds'),
@@ -153,7 +162,15 @@ def add_source(
     return entry
 
 
-def update_source_status(source_id: str, *, enabled: bool | None = None, last_sync: str | None = None, last_error: str | None = None) -> dict:
+def update_source_status(
+    source_id: str,
+    *,
+    enabled: bool | None = None,
+    last_sync: str | None = None,
+    last_error: str | None = None,
+    etag: str | None = None,
+    last_modified: str | None = None,
+) -> dict:
     items = load_sources()
     for item in items:
         if item.get('id') == source_id:
@@ -161,6 +178,10 @@ def update_source_status(source_id: str, *, enabled: bool | None = None, last_sy
                 item['enabled'] = bool(enabled)
             if last_sync is not None:
                 item['last_sync'] = last_sync
+            if etag is not None:
+                item['etag'] = etag
+            if last_modified is not None:
+                item['last_modified'] = last_modified
             item['last_error'] = last_error
             save_sources(items)
             return item

@@ -58,7 +58,12 @@ async function fetch(url, options = {}) {
     if (options.headers['X-WBOT-Token'] !== 'session-token') throw Error('Missing session token');
     return response({ chats: [{ chat_id: 'wxid_self', display_name: '合成个人备忘', chat_type: 'self', message_count: 12 }], self_info: { username: 'wxid_self', nick_name: '合成个人备忘' } });
   }
-  if (endpoint === '/api/notes') return response({ category_counts: { bug: 1 }, items: [{ id: 9, group_name: '合成个人备忘', chat_type: 'self', sender: '我', ts: '2026-11-20 10:00:00', categories: ['bug'], content: 'bug: 演示备忘' }] });
+  if (endpoint === '/api/action-items') return response({ status_counts: { open: 1 }, items: [{ id: 9, message_id: 9, group_name: '合成个人备忘', chat_type: 'self', sender: '我', ts: '2026-11-20 10:00:00', categories: ['bug'], status: 'open', content: 'bug: 演示备忘' }] });
+  if (endpoint === '/api/action-items/create') return response({ id: 10, status: 'open' });
+  if (endpoint === '/api/action-items/update') return response({ id: 9, status: 'done' });
+  if (endpoint === '/api/briefings') return response({ briefings: [{ id: 1, start_date: '2026-11-20', model: 'deterministic', summary: '每日简报摘要' }] });
+  if (endpoint === '/api/briefings/generate') return response({ id: 2, start: '2026-11-20', end_exclusive: '2026-11-21', model: 'deterministic', summary: '最新跨源简报' });
+  if (endpoint === '/api/ask') return response({ mode: 'retrieval_only', cited_ids: [1], answer: '命中 [#1]', evidence: [{ id: 1, ts: '2026-11-20 10:00:00', sender: '甲', group_name: '合成测试群', content: '证据内容' }] });
   if (endpoint === '/api/boards') return response({ group: '合成测试群', timezone: 'Asia/Shanghai', summary: { total_messages: 5, text_ratio_pct: 80, unique_members: 2, active_days: 2, peak_day: { day: '2026-11-20', count: 3 }, peak_hour: { hour: '20', count: 2 } }, hourly_heatmap: [{ hour: '20', count: 2 }], weekday_board: [{ weekday: '周五', count: 3 }], member_board: [{ name: '甲', count: 3, share_pct: 60 }], term_board: [{ term: 'Codex', count: 2 }], domain_board: [{ domain: 'github.com', count: 1 }], peak_days: [{ day: '2026-11-20', count: 3 }] });
   if (endpoint === '/api/boards/export') {
     if (options.headers['X-WBOT-Token'] !== 'session-token') throw Error('Missing session token');
@@ -107,6 +112,11 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   if (!elements.discoveredList.innerHTML.includes('合成个人备忘')) throw Error('Discovered self chat did not render');
   await elements.notesRefresh.fire('click');
   if (!elements.notesList.innerHTML.includes('演示备忘')) throw Error('Bug memo notes did not render');
+  elements.askInput.value = '演示问题';
+  await elements.askBtn.fire('click');
+  if (!elements.askOutput.innerHTML.includes('命中 [#1]')) throw Error('Ask Hub output did not render');
+  await elements.briefingBtn.fire('click');
+  if (!elements.briefingOutput.innerHTML.includes('最新跨源简报')) throw Error('Briefing output did not render');
   await elements.boardsRefresh.fire('click');
   if (!elements.boardsContainer.innerHTML.includes('github.com')) throw Error('Visual boards did not render');
   await elements.boardsExportBtn.fire('click');

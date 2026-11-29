@@ -6,7 +6,11 @@ import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from core import get_report_timezone
+from core import (
+    get_report_timezone, sync_action_items_for_rows,
+    tokenize_cjk_bigrams, upsert_chat_meta,
+)
+from wechat_msg_parser import dumps_media_meta, parse_wechat_rich_content
 
 
 def infer_chat_type(chat_id: str, explicit_type: str | None = None) -> str:
@@ -47,32 +51,54 @@ def _timestamp(value):
 
 
 def normalize_content(kind, value, username):
-    """Remove a source sender prefix only when it exactly matches the sender."""
+    """Remove a verified sender prefix and parse XML/rich payloads when present."""
     source_content = None
     if isinstance(value, str) and username:
         prefix = str(username) + ':\n'
         if value.startswith(prefix):
             source_content, value = value, value[len(prefix):]
     if not isinstance(value, str) or not value.strip():
-        return '[' + kind + '：无可用文本]', 'placeholder', source_content
+        return '[' + kind + '：无可用文本]', 'placeholder', source_content, None
     if value == '[' + kind + ']':
-        return value, 'placeholder', source_content
+        return value, 'placeholder', source_content, None
+
+    parsed_text, meta = parse_wechat_rich_content(kind, value)
+    if meta is not None and source_content is None and parsed_text != value:
+        source_content = value
+
     if kind in ('文本', 'text', '文字'):
-        return value, 'provided_text', source_content
-    if kind in ('系统消息', 'system') and '撤回' in value:
-        return value, 'nontext_metadata', source_content
-    if value.startswith('[') and value.endswith(']'):
-        return value, 'placeholder', source_content
-    return value, 'nontext_metadata', source_content
+        return parsed_text, 'provided_text', source_content, meta
+    if meta and meta.get('appmsg_type') == '57' and parsed_text:
+        return parsed_text, 'provided_text', source_content, meta
+    if kind in ('系统消息', 'system') and '撤回' in parsed_text:
+        return parsed_text, 'nontext_metadata', source_content, meta
+    if parsed_text.startswith('[') and parsed_text.endswith(']') and not meta:
+        return parsed_text, 'placeholder', source_content, meta
+    return parsed_text, 'nontext_metadata', source_content, meta
+
+
+def _existing_lookup(conn, identities: list[str]) -> tuple[dict, dict]:
+    """Batch-query existing dated and undated rows in chunks of 400."""
+    dated_map: dict[str, dict] = {}
+    undated_map: dict[str, dict] = {}
+    for start in range(0, len(identities), 400):
+        chunk = identities[start:start + 400]
+        placeholders = ','.join('?' for _ in chunk)
+        for r in conn.execute(
+            f'SELECT source_identity, ts, content, kind FROM messages WHERE source_identity IN ({placeholders})',
+            chunk,
+        ):
+            dated_map[r['source_identity']] = dict(r)
+        for r in conn.execute(
+            f'SELECT source_identity, raw_timestamp, content, kind FROM undated_messages WHERE source_identity IN ({placeholders})',
+            chunk,
+        ):
+            undated_map[r['source_identity']] = dict(r)
+    return dated_map, undated_map
 
 
 def ingest_wechat_rows(conn, chat_name, chat_id, rows, *, chat_type=None, conflict_policy='abort'):
-    """Store a single chat's rows by stable source identity, atomically per batch.
-
-    When conflict_policy == 'abort' (default) and any existing record changed,
-    new inserts in the same batch are rolled back and conflict details are
-    recorded in sync_conflicts so partial batches never commit alongside conflicts.
-    """
+    """Store a single chat's rows by stable source identity, atomically per batch."""
     if not isinstance(chat_name, str) or not chat_name.strip():
         raise ValueError('会话名称不能为空')
     if not isinstance(chat_id, str) or not chat_id.strip():
@@ -83,16 +109,28 @@ def ingest_wechat_rows(conn, chat_name, chat_id, rows, *, chat_type=None, confli
     clean_id = chat_id.strip()
     resolved_type = infer_chat_type(clean_id, chat_type)
 
-    added = duplicates = undated = conflicts = 0
-    conflict_records = []
-    pending_dated = []
-    pending_undated = []
-    imported_at = datetime.now().astimezone().isoformat(timespec='seconds')
-
+    prepared = []
+    max_seq = 0
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError('来源记录格式错误，整批已回滚')
         identity = _identity(clean_id, row)
+        seq = int(row.get('sort_seq') or 0)
+        if seq > max_seq:
+            max_seq = seq
+        prepared.append((identity, row))
+
+    existing_dated, existing_undated = _existing_lookup(conn, [p[0] for p in prepared])
+
+    added = duplicates = undated = conflicts = upgraded = 0
+    conflict_records = []
+    pending_dated = []
+    pending_undated = []
+    pending_upgrades = []
+    inserted_meta_rows = []
+    imported_at = datetime.now().astimezone().isoformat(timespec='seconds')
+
+    for identity, row in prepared:
         sender = row.get('sender_name') or row.get('sender_username') or '未知发送者'
         sender = str(sender).strip() or '未知发送者'
         username = row.get('sender_username')
@@ -100,29 +138,42 @@ def ingest_wechat_rows(conn, chat_name, chat_id, rows, *, chat_type=None, confli
                            if username else None)
         kind = str(row.get('type') or '未知类型')
         value = row.get('content')
-        content, content_status, source_content = normalize_content(kind, value, username)
-        exists_dated = conn.execute(
-            'SELECT ts,content,kind FROM messages WHERE source_identity=?', (identity,)
-        ).fetchone()
-        exists_undated = conn.execute(
-            'SELECT raw_timestamp,content,kind FROM undated_messages WHERE source_identity=?', (identity,)
-        ).fetchone()
+        content, content_status, source_content, meta = normalize_content(kind, value, username)
+        meta_json = dumps_media_meta(meta)
+
+        exists_dated = existing_dated.get(identity)
+        exists_undated = existing_undated.get(identity)
         timestamp = _timestamp(row.get('create_time'))
+
         if exists_dated or exists_undated:
+            old_val = exists_dated['content'] if exists_dated else ''
             same_dated = (
                 exists_dated and timestamp
                 and exists_dated['ts'] == timestamp[0]
-                and exists_dated['content'] == content
+                and (
+                    old_val == content
+                    or (source_content is not None and old_val == source_content)
+                    or (isinstance(value, str) and (old_val == value or value.endswith(':\n' + old_val)))
+                )
                 and exists_dated['kind'] == kind
             )
+            old_uval = exists_undated['content'] if exists_undated else ''
             same_undated = (
                 exists_undated and not timestamp
                 and exists_undated['raw_timestamp'] == str(row.get('create_time', ''))
-                and exists_undated['content'] == content
+                and (
+                    old_uval == content
+                    or (source_content is not None and old_uval == source_content)
+                    or (isinstance(value, str) and (old_uval == value or value.endswith(':\n' + old_uval)))
+                )
                 and exists_undated['kind'] == kind
             )
             if same_dated or same_undated:
                 duplicates += 1
+                if same_dated and exists_dated['content'] != content and meta_json is not None:
+                    # Upgrade legacy raw XML row in-place to parsed readable text + metadata
+                    fts_tok = tokenize_cjk_bigrams(content) if content_status == 'provided_text' else ''
+                    pending_upgrades.append((content, content_status, source_content, meta_json, fts_tok, identity))
             else:
                 conflicts += 1
                 conflict_records.append((
@@ -136,20 +187,28 @@ def ingest_wechat_rows(conn, chat_name, chat_id, rows, *, chat_type=None, confli
                     '源记录与本地已导入内容或时间不一致（可能是撤回/编辑或分片重组）',
                 ))
             continue
+
         if timestamp is None:
             pending_undated.append((
-                identity, clean_name, clean_id, resolved_type, sender, sender_identity,
+                identity, clean_name, clean_id, clean_id, resolved_type, sender, sender_identity,
                 str(row.get('create_time', '')), content, kind, content_status,
-                source_content, '时间缺失或无法可靠转换',
+                source_content, meta_json, '时间缺失或无法可靠转换',
             ))
             continue
+
         ts, original = timestamp
         digest = hashlib.sha256(('wechat:' + identity).encode('ascii')).hexdigest()
+        fts_tok = tokenize_cjk_bigrams(content) if content_status == 'provided_text' else ''
         pending_dated.append((
-            digest, clean_name, clean_id, resolved_type, sender, sender_identity,
+            digest, clean_name, clean_id, clean_id, resolved_type, sender, sender_identity,
             ts, content, kind, imported_at, 'wechat_local', original,
-            'epoch_utc_converted', identity, content_status, source_content,
+            'epoch_utc_converted', identity, content_status, source_content, meta_json, fts_tok,
         ))
+        inserted_meta_rows.append({
+            'group_name': clean_name, 'chat_key': clean_id, 'chat_type': resolved_type,
+            'sender': sender, 'ts': ts, 'content': content, 'content_status': content_status,
+            'source_identity': identity,
+        })
 
     if conflicts and conflict_policy == 'abort':
         with conn:
@@ -160,7 +219,8 @@ def ingest_wechat_rows(conn, chat_name, chat_id, rows, *, chat_type=None, confli
         return {
             'added': 0, 'duplicates': duplicates, 'undated': 0,
             'conflicts': conflicts, 'conflict_aborted': True,
-            'chat_id': clean_id, 'chat_type': resolved_type,
+            'chat_id': clean_id, 'chat_key': clean_id, 'chat_type': resolved_type,
+            'max_sort_seq': max_seq,
         }
 
     with conn:
@@ -169,21 +229,42 @@ def ingest_wechat_rows(conn, chat_name, chat_id, rows, *, chat_type=None, confli
                 'INSERT INTO sync_conflicts(detected_at,group_name,chat_id,source_identity,old_ts,new_ts,old_content,new_content,old_kind,new_kind,reason) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                 conflict_records,
             )
+        if pending_upgrades:
+            conn.executemany(
+                'UPDATE messages SET content=?, content_status=?, source_content=?, media_meta=?, fts_tokens=? WHERE source_identity=?',
+                pending_upgrades,
+            )
+            upgraded = len(pending_upgrades)
         if pending_undated:
             conn.executemany(
-                'INSERT INTO undated_messages(source_identity,group_name,chat_id,chat_type,sender,sender_identity,raw_timestamp,content,kind,content_status,source_content,reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                'INSERT INTO undated_messages(source_identity,group_name,chat_key,chat_id,chat_type,sender,sender_identity,raw_timestamp,content,kind,content_status,source_content,media_meta,reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 pending_undated,
             )
             undated = len(pending_undated)
         if pending_dated:
             conn.executemany(
-                'INSERT INTO messages(digest,group_name,chat_id,chat_type,sender,sender_identity,ts,content,kind,imported_at,source,original_timestamp,timestamp_basis,source_identity,content_status,source_content) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                'INSERT INTO messages(digest,group_name,chat_key,chat_id,chat_type,sender,sender_identity,ts,content,kind,imported_at,source,original_timestamp,timestamp_basis,source_identity,content_status,source_content,media_meta,fts_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 pending_dated,
             )
             added = len(pending_dated)
+            # Link persisted action items for newly inserted rows
+            identities_added = [r['source_identity'] for r in inserted_meta_rows]
+            id_map = {}
+            for start in range(0, len(identities_added), 400):
+                chunk = identities_added[start:start + 400]
+                ph = ','.join('?' for _ in chunk)
+                for row_id_rec in conn.execute(
+                    f'SELECT id, source_identity FROM messages WHERE source_identity IN ({ph})', chunk
+                ):
+                    id_map[row_id_rec['source_identity']] = row_id_rec['id']
+            for item in inserted_meta_rows:
+                item['id'] = id_map.get(item['source_identity'])
+            sync_action_items_for_rows(conn, [r for r in inserted_meta_rows if r.get('id')])
+        upsert_chat_meta(conn, clean_id, clean_name, resolved_type, last_sort_seq=max_seq, synced=True)
 
     return {
-        'added': added, 'duplicates': duplicates, 'undated': undated,
+        'added': added, 'duplicates': duplicates, 'upgraded': upgraded, 'undated': undated,
         'conflicts': conflicts, 'conflict_aborted': False,
-        'chat_id': clean_id, 'chat_type': resolved_type,
+        'chat_id': clean_id, 'chat_key': clean_id, 'chat_type': resolved_type,
+        'max_sort_seq': max_seq,
     }

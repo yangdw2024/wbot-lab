@@ -278,7 +278,6 @@ def _resolve_target_chat(db, contact, target, real_wxid=''):
         ) if hints else ''
         raise ReadError('未在本机微信联系人或群聊中找到目标会话，请检查名称、备注或微信号' + hint_txt)
 
-    # Prefer candidates that actually have message shard tables
     with_tables = []
     for item in candidates:
         tables = db._msg_conns(item['username'])
@@ -302,7 +301,7 @@ def _resolve_target_chat(db, contact, target, real_wxid=''):
     return chosen, tables, self_info
 
 
-def _read_chat(db, target, logger, real_wxid=''):
+def _read_chat(db, target, logger, real_wxid='', since_seq: int = 0):
     contact_rel = next((rel for rel, path, _ in db._db_files if Path(path).name == 'contact.db'), None)
     if not contact_rel:
         raise ReadError('快照中缺少联系人库')
@@ -314,14 +313,17 @@ def _read_chat(db, target, logger, real_wxid=''):
             raise ReadError('目标会话标识无效')
         chat_type = _classify_chat(chat_id, self_info.get('username', ''))
         display_name = chosen.get('remark') or chosen.get('nick_name') or target
+        since_seq = max(int(since_seq or 0), 0)
         try:
             expected = 0
+            sql_ext = 'WHERE sort_seq > ?' if since_seq > 0 else ''
+            params = (since_seq,) if since_seq > 0 else ()
             for conn, table in tables:
                 if not re.fullmatch(r'Msg_[0-9a-fA-F]{32}', table):
                     raise ReadError('消息表名称无法验证')
-                expected += conn.execute('SELECT COUNT(*) FROM ' + table).fetchone()[0]
+                expected += conn.execute(f'SELECT COUNT(*) FROM {table} {sql_ext}', params).fetchone()[0]
             maps = db._shard_maps(tables)
-            raw = db._shard_rows(tables, '', order_ext='ORDER BY sort_seq ASC,local_id ASC')
+            raw = db._shard_rows(tables, sql_ext, params=params, order_ext='ORDER BY sort_seq ASC,local_id ASC')
             if len(raw) != expected or logger.warnings:
                 raise ReadError('消息分片读取不完整，已停止导入')
             rows = [db._msg_row_to_dict(row, maps) for row in raw]
@@ -356,14 +358,16 @@ def _safe_cleanup(session, base):
     shutil.rmtree(session)
 
 
-def run(target='', source_root=DEFAULT_SOURCE, *, action='sync_chat'):
+def run(target='', source_root=DEFAULT_SOURCE, *, action='sync_chat', since_seq: int = 0, batch_items=None):
     global STAGE
     if sys.platform != 'win32':
         raise ReadError('仅支持 Windows 微信')
-    if action not in ('sync_chat', 'list_chats'):
+    if action not in ('sync_chat', 'sync_batch', 'list_chats'):
         raise ReadError('不支持的读取动作')
     if action == 'sync_chat' and (not isinstance(target, str) or not target.strip() or len(target) > 120):
         raise ReadError('目标会话名称无效')
+    if action == 'sync_batch' and (not isinstance(batch_items, list) or not batch_items):
+        raise ReadError('批量同步参数无效')
     if not source_root or not Path(source_root).is_absolute():
         raise ReadError('请通过 --wechat-dir 指定微信数据的绝对路径')
     base = DATA_ROOT / 'runtime' / 'wechat_tmp'
@@ -398,6 +402,7 @@ def run(target='', source_root=DEFAULT_SOURCE, *, action='sync_chat'):
             )
             if db.unkeyed:
                 raise ReadError('部分数据库密钥无法验证；未读取或导入聊天记录')
+            wal_frames = sum(s['committed_frames'] for s in wal_states.values())
             if action == 'list_chats':
                 STAGE = '列出可读取会话'
                 chats, self_info = _list_chats(db, real_wxid=real_wxid)
@@ -406,12 +411,37 @@ def run(target='', source_root=DEFAULT_SOURCE, *, action='sync_chat'):
                     'chats': chats,
                     'self_info': self_info,
                     'source_shards': shard_count,
-                    'wal_committed_frames': sum(s['committed_frames'] for s in wal_states.values()),
+                    'wal_committed_frames': wal_frames,
+                }
+            elif action == 'sync_batch':
+                STAGE = '批量增量读取多会话'
+                items_out = []
+                for entry in batch_items:
+                    cname = str(entry.get('chat') or '').strip()
+                    cseq = int(entry.get('since_seq') or 0)
+                    try:
+                        chat_id, chat_type, display_name, rows, expected, matched = _read_chat(
+                            db, cname, logger, real_wxid=real_wxid, since_seq=cseq,
+                        )
+                        items_out.append({
+                            'ok': True, 'chat': cname, 'chat_id': chat_id, 'chat_type': chat_type,
+                            'display_name': display_name, 'rows': rows, 'source_rows': expected,
+                            'matched_shards': matched, 'since_seq': cseq,
+                        })
+                    except Exception as exc:
+                        items_out.append({'ok': False, 'chat': cname, 'error': str(exc)})
+                result = {
+                    'action': 'sync_batch',
+                    'items': items_out,
+                    'source_shards': shard_count,
+                    'wal_committed_frames': wal_frames,
                 }
             else:
                 STAGE = '匹配目标会话并读取分片'
                 clean_target = target.strip()
-                chat_id, chat_type, display_name, rows, expected, matched = _read_chat(db, clean_target, logger, real_wxid=real_wxid)
+                chat_id, chat_type, display_name, rows, expected, matched = _read_chat(
+                    db, clean_target, logger, real_wxid=real_wxid, since_seq=since_seq,
+                )
                 result = {
                     'action': 'sync_chat',
                     'group': clean_target,
@@ -424,7 +454,8 @@ def run(target='', source_root=DEFAULT_SOURCE, *, action='sync_chat'):
                     'source_rows': expected,
                     'source_shards': shard_count,
                     'matched_shards': matched,
-                    'wal_committed_frames': sum(s['committed_frames'] for s in wal_states.values()),
+                    'since_seq': int(since_seq or 0),
+                    'wal_committed_frames': wal_frames,
                 }
     finally:
         try:
@@ -440,7 +471,9 @@ def main():
         request = json.loads(sys.stdin.read())
         action = request.get('action') or 'sync_chat'
         target = request.get('chat') if 'chat' in request else request.get('group', '')
-        result = run(target, action=action)
+        since_seq = int(request.get('since_seq') or 0)
+        batch_items = request.get('items')
+        result = run(target, action=action, since_seq=since_seq, batch_items=batch_items)
         sys.stdout.write(json.dumps({'ok': True, 'result': result}, ensure_ascii=False))
     except ReadError as exc:
         sys.stdout.write(json.dumps({'ok': False, 'error': str(exc)}, ensure_ascii=False))

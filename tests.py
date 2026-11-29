@@ -1,10 +1,19 @@
 import json, tempfile, unittest
 from pathlib import Path
-from core import connect, import_data, groups, stats, daily_report, member_profile, search, parse_records, extract_action_items, get_chat_context, list_alerts, mark_alerts_read
+from core import (
+    connect, import_data, groups, stats, daily_report, member_profile, search,
+    parse_records, extract_action_items, get_chat_context, list_alerts, mark_alerts_read,
+    manage_action_items, update_action_item, create_manual_action_item, list_conflicts, resolve_conflict,
+)
 from mcp_server import handle
 from visual_boards import build_boards, render_boards_html
 from web_ingest import fetch_and_ingest_web_source, parse_web_payload
 from monitor import evaluate_alerts
+from wechat_msg_parser import parse_wechat_rich_content
+from adapters import import_via_adapter
+from ai_summary import ask_hub
+from briefing import generate_briefing, list_briefings
+from tray_app import run_doctor
 
 
 class WbotTests(unittest.TestCase):
@@ -61,7 +70,40 @@ class WbotTests(unittest.TestCase):
         info = handle({'method': 'initialize'})
         self.assertIn('serverInfo', info)
         tools = handle({'method': 'tools/list'})
-        self.assertEqual(len(tools['tools']), 14)
+        self.assertEqual(len(tools['tools']), 18)
+
+    def test_xml_parser_adapters_fts5_kanban_briefing_and_ask_hub(self):
+        xml = '<msg><appmsg><type>5</type><title>DeepSeek 推理新特性</title><des>支持长上下文与缓存</des><url>https://example.com/post</url></appmsg></msg>'
+        txt, meta = parse_wechat_rich_content('文件/链接/卡片', xml)
+        self.assertIn('DeepSeek 推理新特性', txt)
+        self.assertEqual(meta['url'], 'https://example.com/post')
+
+        tg_json = json.dumps({
+            'id': 99, 'name': 'TG测试频道',
+            'messages': [{'id': 1, 'type': 'message', 'date': '2026-11-28T10:00:00+08:00', 'from': 'Alice', 'text': 'bug: 缓存失效需要修复'}],
+        }, ensure_ascii=False)
+        imp = import_via_adapter(self.db, 'telegram', tg_json)
+        self.assertEqual(imp['added'], 1)
+
+        fts_res = search(self.db, 'TG测试频道', '缓存失效')
+        self.assertEqual((fts_res['total'], fts_res['mode']), (1, 'fts5'))
+
+        kanban = manage_action_items(self.db)
+        self.assertGreaterEqual(len(kanban['items']), 1)
+        upd = update_action_item(self.db, kanban['items'][0]['id'], status='done', note='已验证')
+        self.assertEqual(upd['status'], 'done')
+        manual = create_manual_action_item(self.db, title='手动待办验证')
+        self.assertEqual(manual['status'], 'open')
+
+        ask = ask_hub(self.db, '缓存失效有什么记录？')
+        self.assertGreaterEqual(len(ask['cited_ids']), 1)
+
+        br = generate_briefing(self.db, period='day', anchor='2026-11-28')
+        self.assertIn('每日情报简报', br['summary'])
+        self.assertEqual(len(list_briefings(self.db)), 1)
+
+        doc = run_doctor()
+        self.assertTrue(doc['ok'])
 
     def test_web_feed_ingest_and_alert_rules(self):
         atom_xml = '''<?xml version="1.0" encoding="utf-8"?>

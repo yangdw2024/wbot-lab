@@ -141,12 +141,16 @@ class AutoReports:
             last_report = None
             last_coverage = None
             for chat in chats:
+                last_date = self.state.get('last_success_date')
                 result = self.sync_fn(chat)
                 if result.get('conflicts', 0):
                     raise RuntimeError(f'会话 {chat} 同步发现内容冲突，已保留现有数据，请人工检查后重试')
                 db = self.connect_fn()
                 try:
-                    report = self.export_fn(db, result.get('group') or chat)
+                    try:
+                        report = self.export_fn(db, result.get('group') or chat, since_date=last_date)
+                    except TypeError:
+                        report = self.export_fn(db, result.get('group') or chat)
                 finally:
                     db.close()
                 total_source += result['source_rows']

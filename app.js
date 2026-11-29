@@ -54,8 +54,9 @@ function view(v) {
   const names = {
     report: '同步与周期报告',
     monitor: '实时监控与告警',
+    ask: 'Ask Hub 问答与简报',
     boards: '榜单与可视化',
-    notes: 'Bug 与备忘提取',
+    notes: 'Bug 与待办看板',
     wechat: '微信画面识别',
     overview: '分析总览',
     ranking: '成员活跃榜',
@@ -66,6 +67,7 @@ function view(v) {
   };
   $('breadcrumb').textContent = `工作空间 / ${names[v] || v}`;
   if (v === 'monitor') loadMonitorView();
+  if (v === 'ask') loadAskView();
   if (v === 'boards') loadBoards();
   if (v === 'notes') loadNotes();
   if (v === 'daily') loadDaily();
@@ -302,21 +304,69 @@ async function exportBoardsHtml() {
   }
 }
 
+async function loadAskView() {
+  try {
+    const res = await api('/api/briefings', { limit: 5 });
+    const items = res.briefings || [];
+    if (items.length && !$('briefingOutput').dataset.loaded) {
+      $('briefingOutput').innerHTML = `<div class="notice">最近简报：${esc(items[0].start_date)} (${esc(items[0].model)})</div><pre class="ai-output">${esc(items[0].summary)}</pre>`;
+    }
+  } catch (_) {}
+}
+
+async function runAskHub() {
+  const q = $('askInput').value.trim();
+  if (!q) { toast('请输入问题', true); return; }
+  $('askBtn').disabled = true;
+  $('askOutput').innerHTML = '<p class="muted">正在跨源检索并汇总证据…</p>';
+  try {
+    const res = await post('/api/ask', { question: q, group: state.group, chat_type: state.chatType });
+    const ev = (res.evidence || []).map(e => `<div class="resultrow"><div class="resultmeta"><span>#${e.id} · ${esc(e.ts)} · <b>${esc(e.sender)}</b> · ${esc(e.group_name)}</span><button class="plainlink" data-ctx-id="${e.id}">上下文 ↗</button></div><div class="resultbody">${esc(e.content)}</div></div>`).join('');
+    $('askOutput').innerHTML = `<div class="notice">模式：${esc(res.mode)} · 有效引用 ${res.cited_ids.length} 条</div><pre class="ai-output">${esc(res.answer)}</pre>${ev}`;
+  } catch (e) {
+    $('askOutput').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+  } finally {
+    $('askBtn').disabled = false;
+  }
+}
+
+async function runBriefing() {
+  $('briefingBtn').disabled = true;
+  $('briefingOutput').innerHTML = '<p class="muted">正在生成跨源情报简报…</p>';
+  try {
+    const res = await post('/api/briefings/generate', {
+      period: $('briefingPeriod').value,
+      anchor: $('briefingAnchor').value,
+      group: state.group,
+    });
+    $('briefingOutput').dataset.loaded = '1';
+    $('briefingOutput').innerHTML = `<div class="notice">简报 #${res.id} (${esc(res.start)} ~ ${esc(res.end_exclusive)}) · ${esc(res.model)}</div><pre class="ai-output">${esc(res.summary)}</pre>`;
+  } catch (e) {
+    $('briefingOutput').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+  } finally {
+    $('briefingBtn').disabled = false;
+  }
+}
+
 async function loadNotes() {
   try {
-    const j = await api('/api/notes', {
+    const j = await api('/api/action-items', {
       group: state.group,
       chat_type: state.chatType,
       category: $('notesCategory').value,
+      status: $('notesStatus').value,
       keyword: $('notesKeyword').value.trim(),
       limit: 120,
     });
-    const counts = Object.entries(j.category_counts || {});
+    const counts = Object.entries(j.status_counts || {});
     $('notesCounts').innerHTML = counts.length
       ? counts.map(([k, v]) => `<span class="chip">${esc(k.toUpperCase())} · ${num(v)}</span>`).join('')
-      : '<span class="muted">未提取到匹配的 Bug/待办/代码/链接记录</span>';
-    $('notesList').innerHTML = j.items.map(item => `<div class="resultrow"><div class="resultmeta"><span>#${item.id} · ${esc(item.ts)} · <b>${esc(item.sender)}</b> · [${esc(typeLabel(item.chat_type))}] ${esc(item.group_name)} · ${item.categories.map(c => `<span class="chip">${esc(c)}</span>`).join(' ')}</span><button class="plainlink" data-ctx-id="${item.id}">查看上下文 ↗</button></div><div class="resultbody">${esc(item.content)}</div></div>`).join('')
-      || empty('当前筛选下没有提取到 Bug、待办、代码或链接线索');
+      : '<span class="muted">暂无持久化 Bug/待办条目</span>';
+    $('notesList').innerHTML = (j.items || []).map(item => {
+      const cats = (item.categories || []).map(c => `<span class="chip">${esc(c)}</span>`).join(' ');
+      const ctxBtn = item.message_id ? `<button class="plainlink" data-ctx-id="${item.message_id}">上下文 ↗</button>` : '';
+      return `<div class="resultrow"><div class="resultmeta"><span>#${item.id} · ${esc(item.ts)} · <b>${esc(item.sender)}</b> · [${esc(typeLabel(item.chat_type))}] ${esc(item.group_name)} · ${cats} <span class="chip">${esc(item.status)}</span></span><div class="control-btns">${ctxBtn}<button class="plainlink" data-item-status="${item.id}" data-next-status="${item.status === 'done' ? 'open' : 'done'}">${item.status === 'done' ? '重开' : '标为完成'}</button><button class="plainlink" data-item-status="${item.id}" data-next-status="ignored">忽略</button></div></div><div class="resultbody">${esc(item.content)}</div></div>`;
+    }).join('') || empty('当前筛选下没有 Bug、待办或线索条目');
   } catch (e) {
     $('notesList').innerHTML = empty(e.message);
   }
@@ -791,7 +841,22 @@ $('alertsList').addEventListener('click', async e => {
   }
 });
 $('notesCategory').addEventListener('change', loadNotes);
+$('notesStatus').addEventListener('change', loadNotes);
 $('notesKeyword').addEventListener('keydown', e => { if (e.key === 'Enter') loadNotes(); });
+$('manualTodoAdd').addEventListener('click', async () => {
+  const title = $('manualTodoTitle').value.trim();
+  if (!title) { toast('请输入待办内容', true); return; }
+  try {
+    await post('/api/action-items/create', { title, category: $('manualTodoCat').value, group: state.group || '个人待办' });
+    $('manualTodoTitle').value = '';
+    toast('待办已添加');
+    await loadNotes();
+  } catch (e) { toast(e.message, true); }
+});
+$('askBtn').addEventListener('click', runAskHub);
+$('askInput').addEventListener('keydown', e => { if (e.key === 'Enter') runAskHub(); });
+$('askOutput').addEventListener('click', e => { const b = e.target.closest('[data-ctx-id]'); if (b) openContext(b.dataset.ctxId); });
+$('briefingBtn').addEventListener('click', runBriefing);
 $('exportJson').addEventListener('click', exportData);
 $('file').addEventListener('change', e => importFile(e.target.files[0]));
 $('demoButton').addEventListener('click', async () => {
@@ -843,9 +908,16 @@ $('searchResults').addEventListener('click', e => {
   const btn = e.target.closest('[data-ctx-id]');
   if (btn) openContext(btn.dataset.ctxId);
 });
-$('notesList').addEventListener('click', e => {
+$('notesList').addEventListener('click', async e => {
   const btn = e.target.closest('[data-ctx-id]');
-  if (btn) openContext(btn.dataset.ctxId);
+  if (btn) { openContext(btn.dataset.ctxId); return; }
+  const stBtn = e.target.closest('[data-item-status]');
+  if (stBtn) {
+    try {
+      await post('/api/action-items/update', { id: Number(stBtn.dataset.itemStatus), status: stBtn.dataset.nextStatus });
+      await loadNotes();
+    } catch (err) { toast(err.message, true); }
+  }
 });
 $('contextClose').addEventListener('click', () => { $('contextModal').hidden = true; });
 $('now').textContent = new Date().toLocaleDateString('zh-CN');
@@ -853,6 +925,7 @@ $('now').textContent = new Date().toLocaleDateString('zh-CN');
   const d = new Date();
   const today = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
   $('reportAnchor').value = today;
+  $('briefingAnchor').value = today;
   $('aiStartDate').value = today;
   $('aiEndDate').value = today;
 }

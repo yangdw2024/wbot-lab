@@ -19,7 +19,7 @@ from core import DATA_ROOT, connect
 from sources import load_alert_rules, load_sources, update_source_status
 from web_ingest import fetch_and_ingest_web_source
 from wechat_snapshot import wechat_db_fingerprint
-from wechat_source import sync_target_chat
+from wechat_source import sync_batch_chats, sync_target_chat
 
 
 def monitor_config_path() -> Path:
@@ -33,8 +33,8 @@ def _save_json(path: Path, obj: dict) -> None:
     os.replace(tmp, path)
 
 
-def evaluate_alerts(conn, messages: list[dict], rules: list[dict] | None = None) -> list[dict]:
-    """Match new messages against enabled alert rules and persist alerts."""
+def evaluate_alerts(conn, messages: list[dict], rules: list[dict] | None = None, *, cooldown_sec: int = 1800) -> list[dict]:
+    """Match new messages against enabled alert rules with cooldown deduplication."""
     if not messages:
         return []
     rules = rules if rules is not None else load_alert_rules()
@@ -42,7 +42,8 @@ def evaluate_alerts(conn, messages: list[dict], rules: list[dict] | None = None)
     if not active_rules:
         return []
 
-    created_at = datetime.now().astimezone().isoformat(timespec='seconds')
+    now_dt = datetime.now().astimezone()
+    created_at = now_dt.isoformat(timespec='seconds')
     triggered: list[dict] = []
 
     with conn:
@@ -88,13 +89,34 @@ def evaluate_alerts(conn, messages: list[dict], rules: list[dict] | None = None)
                     continue
 
                 snippet = content.replace('\r', ' ').replace('\n', ' ')[:240]
+                norm_body = re.sub(r'\s+', '', snippet.lower())[:120]
+                import hashlib
+                dedup_key = hashlib.sha256(f"{rule['name']}|{norm_body}".encode('utf-8')).hexdigest()[:24]
+
+                if cooldown_sec > 0:
+                    recent = conn.execute(
+                        'SELECT id, created_at, hit_count, group_name FROM alerts WHERE dedup_key=? ORDER BY id DESC LIMIT 1',
+                        (dedup_key,),
+                    ).fetchone()
+                    if recent:
+                        try:
+                            age = (now_dt - datetime.fromisoformat(recent['created_at'])).total_seconds()
+                        except ValueError:
+                            age = cooldown_sec + 1
+                        if age < cooldown_sec:
+                            conn.execute(
+                                'UPDATE alerts SET hit_count=?, created_at=? WHERE id=?',
+                                (int(recent['hit_count'] or 1) + 1, created_at, recent['id']),
+                            )
+                            continue
+
                 cur = conn.execute(
-                    'INSERT INTO alerts(created_at,rule_name,severity,group_name,chat_type,message_id,source_identity,ts,sender,snippet,matched_terms,is_read) VALUES (?,?,?,?,?,?,?,?,?,?,?,0)',
+                    'INSERT INTO alerts(created_at,rule_name,severity,group_name,chat_type,message_id,source_identity,ts,sender,snippet,matched_terms,dedup_key,hit_count,is_read) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,0)',
                     (
                         created_at, rule['name'], rule.get('severity', 'info'),
                         group_name, str(msg.get('chat_type') or 'group'),
                         msg_id, source_id or None, str(msg.get('ts') or ''),
-                        sender, snippet, json.dumps(matched_terms[:8], ensure_ascii=False),
+                        sender, snippet, json.dumps(matched_terms[:8], ensure_ascii=False), dedup_key,
                     ),
                 )
                 triggered.append({
@@ -306,9 +328,12 @@ class IntelligenceMonitor:
                 alerts = evaluate_alerts(db, res.get('new_rows') or [])
             finally:
                 db.close()
-            update_source_status(sid, last_sync=now_iso, last_error=None)
+            update_source_status(
+                sid, last_sync=now_iso, last_error=None,
+                etag=res.get('etag'), last_modified=res.get('last_modified'),
+            )
             self._notify(alerts)
-            return {'source_id': sid, 'kind': 'web', 'skipped': False, 'added': res.get('added', 0), 'alerts': alerts}
+            return {'source_id': sid, 'kind': 'web', 'skipped': bool(res.get('not_modified')), 'added': res.get('added', 0), 'alerts': alerts}
 
         raise ValueError('未知信息源类型：' + str(kind))
 
@@ -327,6 +352,9 @@ class IntelligenceMonitor:
             total_added = 0
             total_alerts: list[dict] = []
             errors: list[str] = []
+            due_wechat = []
+            due_web = []
+
             for src in sources:
                 if not force and not src.get('enabled', True):
                     continue
@@ -334,6 +362,70 @@ class IntelligenceMonitor:
                 last_t = self._last_checked.get(src['id'], 0.0)
                 if not force and last_t and (now_mono - last_t) < interval:
                     continue
+                if src.get('kind') == 'wechat':
+                    due_wechat.append(src)
+                else:
+                    due_web.append(src)
+
+            # Batch multiple due WeChat chats into a single snapshot pass when using default sync
+            if len(due_wechat) > 1 and self.sync_wechat_fn is not None and not hasattr(self, '_custom_single_sync'):
+                wechat_dir = os.environ.get('WBOT_WECHAT_DIR', '').strip()
+                skip_wx = False
+                if not force and wechat_dir:
+                    try:
+                        fp = wechat_db_fingerprint(wechat_dir)
+                        if self._last_wx_fingerprint == fp and all(s.get('last_sync') for s in due_wechat):
+                            skip_wx = True
+                    except Exception:
+                        pass
+                if skip_wx:
+                    for src in due_wechat:
+                        self._last_checked[src['id']] = now_mono
+                else:
+                    try:
+                        db_pre = self.connect_fn()
+                        try:
+                            prev_max_id = db_pre.execute('SELECT COALESCE(MAX(id),0) FROM messages').fetchone()[0]
+                        finally:
+                            db_pre.close()
+                        batch_res = sync_batch_chats([s['target'] for s in due_wechat], allow_any=True)
+                        if wechat_dir:
+                            try:
+                                self._last_wx_fingerprint = wechat_db_fingerprint(wechat_dir)
+                            except Exception:
+                                pass
+                        now_iso = datetime.now().astimezone().isoformat(timespec='seconds')
+                        by_target = {s['target']: s for s in due_wechat}
+                        for item in batch_res.get('items', []):
+                            src = by_target.get(item.get('chat')) or by_target.get(item.get('group'))
+                            if not src:
+                                continue
+                            self._last_checked[src['id']] = now_mono
+                            if not item.get('ok'):
+                                err = item.get('error', '同步失败')
+                                errors.append(f"{src.get('name')}: {err}")
+                                update_source_status(src['id'], last_error=err)
+                                continue
+                            total_added += item.get('added', 0)
+                            if item.get('added', 0) > 0:
+                                db = self.connect_fn()
+                                try:
+                                    new_rows = [dict(r) for r in db.execute(
+                                        'SELECT id, group_name, chat_type, source_identity, ts, sender, content, content_status '
+                                        'FROM messages WHERE id>? AND (chat_key=? OR group_name=?) ORDER BY id ASC',
+                                        (prev_max_id, item.get('chat_key') or item.get('group'), item.get('group')),
+                                    )]
+                                    al = evaluate_alerts(db, new_rows)
+                                finally:
+                                    db.close()
+                                total_alerts.extend(al)
+                                self._notify(al)
+                            update_source_status(src['id'], last_sync=now_iso, last_error=None)
+                        due_wechat = []
+                    except Exception:
+                        pass
+
+            for src in due_wechat + due_web:
                 self._last_checked[src['id']] = now_mono
                 try:
                     res = self.poll_source(src, force=force)
