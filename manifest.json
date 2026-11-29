@@ -1,0 +1,10 @@
+{
+  "name": "W-BOT Hub · 本地微信与多源情报工作台",
+  "short_name": "W-BOT Hub",
+  "description": "Local-first Windows WeChat & multi-source intelligence hub",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f7fa",
+  "theme_color": "#101e36",
+  "icons": []
+}

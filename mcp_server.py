@@ -10,6 +10,7 @@ from core import (
     groups, list_alerts, manage_action_items, mark_alerts_read,
     member_profile, search, stats, update_action_item,
 )
+from media_pipeline import enqueue_media_jobs, list_media_jobs, submit_media_text
 from reports import data_coverage, messages_by_range, period_report
 from sources import load_alert_rules, load_sources
 from visual_boards import build_boards
@@ -238,6 +239,32 @@ BASE_TOOLS = [
             'required': ['id'],
         },
     },
+    {
+        'name': 'list_media_jobs',
+        'description': '列出待转写/OCR 或已完成的本地媒体任务队列（语音/图片/视频），可选先自动扫描入队',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string'},
+                'status': {'type': 'string', 'enum': ['pending', 'done', 'failed']},
+                'auto_enqueue': {'type': 'boolean', 'description': '为 true 时先扫描未转写媒体消息入队'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200},
+            },
+        },
+    },
+    {
+        'name': 'submit_media_text',
+        'description': '将语音转写或图片 OCR 文本回写到指定消息的 media_text 并刷新 FTS5 中文全文索引',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'message_id': {'type': 'integer', 'minimum': 1},
+                'text': {'type': 'string', 'description': '转写或 OCR 提取的文本正文'},
+                'error': {'type': 'string', 'description': '若处理失败则记录错误原因'},
+            },
+            'required': ['message_id'],
+        },
+    },
 ]
 
 LIVE_SYNC_TOOLS = [
@@ -370,6 +397,22 @@ def run_tool(name, args):
                 db, args.get('id'), status=args.get('status'),
                 priority=args.get('priority'), note=args.get('note'),
             )
+        if name == 'list_media_jobs':
+            queued_info = None
+            if args.get('auto_enqueue'):
+                queued_info = enqueue_media_jobs(db, group=args.get('group', ''))
+            res = list_media_jobs(
+                db, status=args.get('status', ''), group=args.get('group', ''),
+                limit=min(int(args.get('limit', 50)), 200),
+            )
+            if queued_info is not None:
+                res['enqueued'] = queued_info
+            return res
+        if name == 'submit_media_text':
+            return submit_media_text(
+                db, args.get('message_id'), args.get('text', ''),
+                error=args.get('error', ''),
+            )
         raise ValueError('未知工具 ' + str(name))
     finally:
         db.close()
@@ -382,7 +425,7 @@ def handle(req):
         return {
             'protocolVersion': '2024-11-05',
             'capabilities': {'tools': {'listChanged': False}},
-            'serverInfo': {'name': 'wbot-lab-readonly', 'version': '0.3.0'},
+            'serverInfo': {'name': 'wbot-lab-readonly', 'version': '0.5.0'},
         }
     if method == 'ping':
         return {}

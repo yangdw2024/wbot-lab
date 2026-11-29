@@ -100,4 +100,5 @@ powershell -ExecutionPolicy Bypass -File scripts\one_click_wbot.ps1 -Mode web -D
 
 ## 4. 泛化到其他项目与数据源
 - 详细字段映射与跨平台适配器写法见 `references/adapter-generalization.md`。
-- 只要能将任何对话/工单/评论流转为标准 JSON 数组（`time, sender, content, group, chat_id, chat_type, kind`），即可直接复用 W-BOT Lab 的全部 SQLite 存储、FTS5 检索、Bug 提取、多维榜单可视化和 MCP 服务。
+- 内置 `adapters.py` 已原生支持 **Telegram Desktop JSON**、**DiscordChatExporter JSON / 官方数据包 CSV**、**Slack 频道 JSON**、**GitHub Issues/PR JSON** 及 **Markdown/Obsidian 笔记**；也可通过 `media_pipeline.py`（及 MCP `list_media_jobs` / `submit_media_text`）将语音转写/图片 OCR 文本写回 `media_text` 并同步入 FTS5 检索。
+- 多微信账号环境支持 `--account <账号目录名>` 显式筛选；只要能将任何对话/工单/评论流转为标准 JSON 数组（`time, sender, content, group, chat_id, chat_type, kind`），即可直接复用 W-BOT Hub 的全部 SQLite 存储、FTS5 检索、Bug 看板、Ask Hub 问答、多维榜单可视化和 20 工具 MCP 服务。

@@ -77,6 +77,10 @@ async function fetch(url, options = {}) {
   if (endpoint === '/api/sources/add') return response({ id: 'web_2', kind: 'web' });
   if (endpoint === '/api/sources/poll') return response({ added: 1, alerts: 1, errors: [] });
   if (endpoint === '/api/alerts/read') return response({ updated: 1, unread_count: 0 });
+  if (endpoint === '/api/monitor/test-webhook') return response({ ok: true, message: '测试通知已发送' });
+  if (endpoint === '/api/conflicts') return response({ open_count: 1, conflicts: [{ id: 7, group_name: '合成测试群', detected_at: '2026-11-29', reason: 'content_mismatch', old_ts: '2026-11-29 10:00:00', new_ts: '2026-11-29 10:00:00', old_kind: 'text', new_kind: 'text', old_content: '旧文本', new_content: '新文本' }] });
+  if (endpoint === '/api/conflicts/resolve') return response({ id: 7, resolution: 'keep_old' });
+  if (endpoint === '/api/adapters/import') return response({ added: 2, duplicates: 0, invalid: 0, errors: [] });
   if (endpoint === '/api/history/start') {
     if (options.headers['X-WBOT-Token'] !== 'session-token') throw Error('Missing session token');
     return response({ id: 'synthetic-history', status: 'running' });
@@ -114,9 +118,16 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   if (!elements.notesList.innerHTML.includes('演示备忘')) throw Error('Bug memo notes did not render');
   elements.askInput.value = '演示问题';
   await elements.askBtn.fire('click');
-  if (!elements.askOutput.innerHTML.includes('命中 [#1]')) throw Error('Ask Hub output did not render');
+  if (!elements.askOutput.innerHTML.includes('data-ctx-id="1"') || !elements.askOutput.innerHTML.includes('[#1]')) throw Error('Ask Hub clickable citation did not render');
   await elements.briefingBtn.fire('click');
   if (!elements.briefingOutput.innerHTML.includes('最新跨源简报')) throw Error('Briefing output did not render');
+  await elements.conflictsRefreshBtn.fire('click');
+  if (!elements.conflictsList.innerHTML.includes('旧文本')) throw Error('Conflicts audit panel did not render');
+  elements.adapterFormat.value = 'markdown';
+  elements.adapterPaste.value = '- 适配器冒烟测试';
+  await elements.adapterImportBtn.fire('click');
+  if (!elements.adapterResult.innerHTML.includes('导入 2 条')) throw Error('Adapter import UI did not render');
+  await elements.monitorTestWebhookBtn.fire('click');
   await elements.boardsRefresh.fire('click');
   if (!elements.boardsContainer.innerHTML.includes('github.com')) throw Error('Visual boards did not render');
   await elements.boardsExportBtn.fire('click');

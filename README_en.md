@@ -21,20 +21,20 @@
 
 ---
 
-## Key Features (v0.4.0 · W-BOT Hub)
+## Key Features (v0.5.0 · W-BOT Hub)
 
-- **Groups + Private Chats + Self-Memos + Web/RSS Sources**:
-  - Supports `@chatroom` group chats, private contacts, File Transfer Assistant, self-memo windows, and external **RSS / Atom / GitHub Releases / JSON / web pages**, with deep XML `<appmsg>` rich media card parsing (link titles, quoted replies, files, locations) and system message parsing (`wechat_msg_parser.py`).
-  - Single-snapshot multi-chat batch processing with `sort_seq` high-watermark incremental sync, plus `adapters.py` (Telegram / Discord / GitHub / Markdown import adapters).
-- **Ask Hub Evidence Q&A, Cross-Source Briefings & Bug/TODO Kanban**:
-  - CJK bigram FTS5 full-text search enabled (millisecond hits on 100k+ rows), with **Ask Hub** Q&A (strict `[#ID]` citation, prompt-injection protection) and **daily/weekly cross-source intelligence briefings** (`briefing.py`).
-  - Persistent **Bug & TODO action kanban** (`action_items`), supporting status transitions (open / in progress / done / ignored) and manual entries.
-- **Real-Time Monitoring, Multi-Source Subscriptions & Alert Deduplication (`monitor.py` / `sources.py` / `web_ingest.py`)**:
-  - WeChat patrol uses database file-fingerprint quick-check; web sources support `ETag`/`Last-Modified` conditional requests and secure SSRF protection; important alerts support **cooldown window aggregation dedup** with Windows desktop toast / browser notification / webhook delivery.
-- **Enhanced MCP Server & Windows Tray/Diagnostics (`tray_app.py`)**:
-  - Provides **18 base tools** (new: `ask_hub`, `generate_briefing`, `list_action_items`, `update_action_item`, `list_alerts`, `list_sources`, etc.) + 2 optional live sync tools; CLI offers `wbot-hub` alias with `doctor` health check, `tray` persistent daemon, and `boards` standalone visual export.
+- **Groups + Private Chats + Self-Memos + Web/RSS + Multi-Platform Imports**:
+  - Supports `@chatroom` group chats, private contacts, File Transfer Assistant, self-memo windows, multi-account selection (`--account`), and external **RSS / Atom / GitHub Releases / JSON / web pages**, with deep XML `<appmsg>` rich media card parsing (link titles, quoted replies, files, locations) and system message parsing (`wechat_msg_parser.py`).
+  - Single-snapshot multi-chat batch processing with `sort_seq` high-watermark incremental sync, plus full multi-platform adapters (`adapters.py`: Telegram forwards/replies/attachments, DiscordChatExporter JSON & Discord official Data Package CSV/JSON, Slack JSON, GitHub Issues/PRs, Markdown/Obsidian notes — all importable directly from the dashboard).
+- **Ask Hub Evidence Q&A, Cross-Source Briefings, Media Pipeline & Bug/TODO Kanban**:
+  - CJK bigram FTS5 full-text search (~51ms on 100k rows with automatic legacy NULL self-healing and `media_text` indexing), **Ask Hub** Q&A with clickable `[#ID]` context links and prompt-injection protection, and **daily/weekly cross-source briefings** (`briefing.py`) with briefing history.
+  - Local-first **media transcription/OCR job queue** (`media_pipeline.py`) that writes back `media_text` straight into FTS5, plus a persistent **Bug & TODO action kanban** (`action_items`).
+- **Real-Time Monitoring, Multi-Platform Webhooks & Alert Deduplication (`monitor.py` / `sources.py` / `web_ingest.py`)**:
+  - WeChat patrol uses DB file-fingerprint quick-checks; web sources support `ETag`/`Last-Modified` conditional requests and SSRF protection; alerts support **cooldown aggregation dedup**, Windows toast/browser notifications, and auto-formatted **Feishu / DingTalk / WeCom / Discord / generic Webhooks** with one-click connectivity testing.
+- **Enhanced MCP Server, Windows Tray/Diagnostics & Lightweight PWA (`tray_app.py` / `sw.js`)**:
+  - Provides **20 base tools** (`ask_hub`, `generate_briefing`, `list_action_items`, `update_action_item`, `list_media_jobs`, `submit_media_text`, `list_alerts`, `list_sources`, etc.) + 2 opt-in live sync tools; CLI supports `wbot-hub` alias, `--account`, `doctor`, `tray`, and `boards`; includes a static-shell-only PWA (`manifest.json` + `sw.js`, never caching `/api/*`).
 - **Data Integrity & Security Guardrails**:
-  - SQLCipher page-level HMAC validation + SQLite WAL committed-frame verification; source record conflicts trigger whole-batch abort and are logged to the `sync_conflicts` audit table, with API-level adjudication support (`keep_old` / `accept_new` / `ignore`).
+  - SQLCipher page-level HMAC validation + SQLite WAL committed-frame verification; source conflicts trigger atomic batch abort into `sync_conflicts`, with built-in dashboard adjudication (`keep_old` / `accept_new` / `ignore`).
 
 ---
 

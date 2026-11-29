@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- **FTS5 Self-Healing & Media Search**: Auto-backfill legacy NULL `fts_tokens` before trigger activation to prevent SQLite FTS5 update errors, index `media_text` alongside message content, and avoid full-corpus BM25 ranking overhead on large result sets.
+- **Local Media Transcription/OCR Pipeline (`media_pipeline.py`)**: Queue untranscribed audio/image/video messages (`enqueue_media_jobs`), write back transcribed/OCR text to `messages.media_text` + FTS5 (`submit_media_text`), with optional local `faster-whisper`/`whisper`/`RapidOCR` execution and 2 new MCP tools (`list_media_jobs`, `submit_media_text`, bringing MCP to **20 base tools** + 2 opt-in live sync tools).
+- **Full Multi-Platform Adapters (`adapters.py`)**: Complete Telegram Desktop JSON (forwards, replies, text_link hrefs, media attachments, `date_unixtime`), DiscordChatExporter JSON & Discord official Data Package CSV/JSON, Slack channel JSON, GitHub Issues/PRs + comments, and Markdown/Obsidian YAML frontmatter + heading context, plus a dedicated UI import panel.
+- **Multi-Account WeChat & Multi-Platform Webhooks**: Add `list_wechat_accounts()`, `--account` CLI flag (`WBOT_WECHAT_ACCOUNT`), multi-account diagnostics in `doctor`, and automatic Webhook payload formatting for Feishu/Lark, DingTalk, WeCom, Discord, and generic JSON with one-click Webhook testing.
+- **Dashboard UX & Lightweight PWA**: Add clickable `[#ID]` evidence citation buttons in Ask Hub & briefings, historical briefing switcher, conflict audit adjudication UI, responsive mobile layout, and static-shell-only PWA (`manifest.json` + `sw.js`, never caching `/api/*`).
+- **Expanded Tests**: Add legacy v0.3.0 migration + FTS5 self-heal test, live local HTTPServer Webhook delivery test, media pipeline + multi-account + full adapter tests, and updated UI/CLI smoke checks.
+
 ## 0.4.0
 
 - Upgrade to **W-BOT Hub** architecture (`wbot-hub` CLI alias, `doctor` diagnostics, `tray` daemon mode).

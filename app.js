@@ -304,12 +304,30 @@ async function exportBoardsHtml() {
   }
 }
 
+function renderCitedHtml(text) {
+  return esc(text || '').replace(/\[?#(\d+)\]?/g, (m, id) => `<button type="button" class="cite-link" data-ctx-id="${id}">${m}</button>`);
+}
+
+function renderBriefingDetail(b) {
+  const start = b.start || b.start_date || '';
+  const end = b.end_exclusive || b.end_date || '';
+  const periodRange = end ? `${start} ~ ${end}` : start;
+  return `<div class="notice">简报 #${b.id} (${esc(periodRange)}) · ${esc(b.model || 'deterministic')}</div><pre class="ai-output">${renderCitedHtml(b.summary)}</pre>`;
+}
+
 async function loadAskView() {
   try {
-    const res = await api('/api/briefings', { limit: 5 });
+    const res = await api('/api/briefings', { limit: 8 });
     const items = res.briefings || [];
+    state.briefings = items;
+    const hist = $('briefingHistoryList');
+    if (hist) {
+      hist.innerHTML = items.length
+        ? items.map(b => `<button type="button" class="chat-chip" data-briefing-id="${b.id}">#${b.id} ${esc(b.start_date)} (${esc(b.period)})</button>`).join('')
+        : '<span class="muted">暂无历史简报，点击上方按钮生成</span>';
+    }
     if (items.length && !$('briefingOutput').dataset.loaded) {
-      $('briefingOutput').innerHTML = `<div class="notice">最近简报：${esc(items[0].start_date)} (${esc(items[0].model)})</div><pre class="ai-output">${esc(items[0].summary)}</pre>`;
+      $('briefingOutput').innerHTML = renderBriefingDetail(items[0]);
     }
   } catch (_) {}
 }
@@ -322,7 +340,7 @@ async function runAskHub() {
   try {
     const res = await post('/api/ask', { question: q, group: state.group, chat_type: state.chatType });
     const ev = (res.evidence || []).map(e => `<div class="resultrow"><div class="resultmeta"><span>#${e.id} · ${esc(e.ts)} · <b>${esc(e.sender)}</b> · ${esc(e.group_name)}</span><button class="plainlink" data-ctx-id="${e.id}">上下文 ↗</button></div><div class="resultbody">${esc(e.content)}</div></div>`).join('');
-    $('askOutput').innerHTML = `<div class="notice">模式：${esc(res.mode)} · 有效引用 ${res.cited_ids.length} 条</div><pre class="ai-output">${esc(res.answer)}</pre>${ev}`;
+    $('askOutput').innerHTML = `<div class="notice">模式：${esc(res.mode)} · 有效引用 ${res.cited_ids.length} 条（点击 [#ID] 可直接回查原文上下文）</div><pre class="ai-output">${renderCitedHtml(res.answer)}</pre>${ev}`;
   } catch (e) {
     $('askOutput').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
   } finally {
@@ -340,11 +358,48 @@ async function runBriefing() {
       group: state.group,
     });
     $('briefingOutput').dataset.loaded = '1';
-    $('briefingOutput').innerHTML = `<div class="notice">简报 #${res.id} (${esc(res.start)} ~ ${esc(res.end_exclusive)}) · ${esc(res.model)}</div><pre class="ai-output">${esc(res.summary)}</pre>`;
+    $('briefingOutput').innerHTML = renderBriefingDetail(res);
+    await loadAskView();
   } catch (e) {
     $('briefingOutput').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
   } finally {
     $('briefingBtn').disabled = false;
+  }
+}
+
+async function loadConflicts() {
+  const box = $('conflictsList');
+  if (!box) return;
+  box.innerHTML = '<p class="muted">正在查询未裁决数据冲突…</p>';
+  try {
+    const res = await api('/api/conflicts', { resolution: 'open', limit: 50 });
+    const items = res.conflicts || [];
+    if (!items.length) {
+      box.innerHTML = '<div class="notice">当前没有未裁决的数据冲突。</div>';
+      return;
+    }
+    box.innerHTML = items.map(c => `<div class="resultrow"><div class="resultmeta"><span>冲突 #${c.id} · ${esc(c.group_name)} · ${esc(c.detected_at)} · ${esc(c.reason)}</span><div class="control-btns"><button class="plainlink" data-conflict-id="${c.id}" data-conflict-action="keep_old">保留旧记录</button><button class="plainlink" data-conflict-id="${c.id}" data-conflict-action="accept_new">采用新记录</button><button class="plainlink" data-conflict-id="${c.id}" data-conflict-action="ignore">忽略</button></div></div><div class="conflict-diff"><div class="conflict-box"><b>旧记录 (${esc(c.old_ts || '-')} · ${esc(c.old_kind || '')})</b><br>${esc((c.old_content || '').slice(0, 260))}</div><div class="conflict-box new"><b>新记录 (${esc(c.new_ts || '-')} · ${esc(c.new_kind || '')})</b><br>${esc((c.new_content || '').slice(0, 260))}</div></div></div>`).join('');
+  } catch (e) {
+    box.innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+  }
+}
+
+async function importAdapterPayload(rawText) {
+  const fmt = $('adapterFormat').value;
+  const group = $('adapterGroup').value.trim();
+  const data = (rawText !== undefined ? rawText : $('adapterPaste').value).trim();
+  if (!data) { toast('请先选择导出文件或粘贴内容', true); return; }
+  if (data.length > 14 * 1024 * 1024) { toast('内容过大，请控制在 14 MB 以内', true); return; }
+  $('adapterImportBtn').disabled = true;
+  try {
+    const r = await post('/api/adapters/import', { format: fmt, group, data });
+    $('adapterResult').innerHTML = `<div class="notice">适配器 (${esc(fmt)}) 导入 ${num(r.added)} 条，重复 ${num(r.duplicates)} 条，无效 ${num(r.invalid)} 条</div>`;
+    $('adapterPaste').value = '';
+    await refresh();
+  } catch (e) {
+    $('adapterResult').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+  } finally {
+    $('adapterImportBtn').disabled = false;
   }
 }
 
@@ -857,6 +912,39 @@ $('askBtn').addEventListener('click', runAskHub);
 $('askInput').addEventListener('keydown', e => { if (e.key === 'Enter') runAskHub(); });
 $('askOutput').addEventListener('click', e => { const b = e.target.closest('[data-ctx-id]'); if (b) openContext(b.dataset.ctxId); });
 $('briefingBtn').addEventListener('click', runBriefing);
+$('briefingOutput').addEventListener('click', e => { const b = e.target.closest('[data-ctx-id]'); if (b) openContext(b.dataset.ctxId); });
+$('briefingHistoryList').addEventListener('click', e => {
+  const b = e.target.closest('[data-briefing-id]');
+  if (!b) return;
+  const hit = (state.briefings || []).find(x => String(x.id) === String(b.dataset.briefingId));
+  if (hit) {
+    $('briefingOutput').dataset.loaded = '1';
+    $('briefingOutput').innerHTML = renderBriefingDetail(hit);
+  }
+});
+$('conflictsRefreshBtn').addEventListener('click', loadConflicts);
+$('conflictsList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-conflict-id]');
+  if (!b) return;
+  try {
+    await post('/api/conflicts/resolve', { id: Number(b.dataset.conflictId), action: b.dataset.conflictAction });
+    toast('冲突已裁决');
+    await loadConflicts();
+  } catch (err) { toast(err.message, true); }
+});
+$('monitorTestWebhookBtn').addEventListener('click', async () => {
+  try {
+    const res = await post('/api/monitor/test-webhook', { webhook_url: $('monitorWebhookUrl').value.trim() });
+    toast(res.message || (res.ok ? '测试通知已发送' : '发送失败'), !res.ok);
+  } catch (e) { toast(e.message, true); }
+});
+$('adapterImportBtn').addEventListener('click', () => importAdapterPayload());
+$('adapterFile').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  if (f.size > 14 * 1024 * 1024) { toast('文件不能超过 14 MB', true); return; }
+  await importAdapterPayload(await f.text());
+});
 $('exportJson').addEventListener('click', exportData);
 $('file').addEventListener('change', e => importFile(e.target.files[0]));
 $('demoButton').addEventListener('click', async () => {
@@ -946,6 +1034,9 @@ async function init() {
     if ($('reportGroup').value) await loadPeriodReport();
     await loadAutoStatus();
     await pollAlertsBadge();
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
   } catch (e) {
     toast('初始化失败：' + e.message, true);
   }

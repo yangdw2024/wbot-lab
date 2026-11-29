@@ -13,7 +13,9 @@ from wechat_msg_parser import parse_wechat_rich_content
 from adapters import import_via_adapter
 from ai_summary import ask_hub
 from briefing import generate_briefing, list_briefings
+from media_pipeline import enqueue_media_jobs, list_media_jobs, submit_media_text
 from tray_app import run_doctor
+from wechat_snapshot import discover_account, list_wechat_accounts
 
 
 class WbotTests(unittest.TestCase):
@@ -70,7 +72,7 @@ class WbotTests(unittest.TestCase):
         info = handle({'method': 'initialize'})
         self.assertIn('serverInfo', info)
         tools = handle({'method': 'tools/list'})
-        self.assertEqual(len(tools['tools']), 18)
+        self.assertEqual(len(tools['tools']), 20)
 
     def test_xml_parser_adapters_fts5_kanban_briefing_and_ask_hub(self):
         xml = '<msg><appmsg><type>5</type><title>DeepSeek 推理新特性</title><des>支持长上下文与缓存</des><url>https://example.com/post</url></appmsg></msg>'
@@ -152,6 +154,72 @@ class WbotTests(unittest.TestCase):
         self.assertIn('多维榜单与可视化看板', rendered)
         self.assertNotIn('<script>alert(1)</script>', rendered)
         self.assertNotIn('张三', rendered)
+
+    def test_v050_adapters_media_pipeline_and_multi_account(self):
+        # 1. Telegram with forward, reply, link & media
+        tg = json.dumps({
+            'name': '合成TG群', 'id': 1001, 'type': 'public_supergroup',
+            'messages': [
+                {'id': 1, 'type': 'message', 'date': '2026-11-28T09:00:00', 'from': 'Alice', 'text': '主线发布计划'},
+                {'id': 2, 'type': 'message', 'date_unixtime': '1764321000', 'from': 'Bob', 'forwarded_from': 'Ops',
+                 'reply_to_message_id': 1, 'photo': 'img_01.jpg',
+                 'text': ['请看 ', {'type': 'text_link', 'text': '文档', 'href': 'https://example.com/doc'}]},
+            ],
+        }, ensure_ascii=False)
+        self.assertEqual(import_via_adapter(self.db, 'telegram', tg)['added'], 2)
+        q_tg = search(self.db, '合成TG群', '转发自')
+        self.assertEqual(q_tg['total'], 1)
+        self.assertIn('https://example.com/doc', q_tg['messages'][0]['content'])
+
+        # 2. Discord Data Package CSV + DiscordChatExporter JSON + Slack + GitHub PR + Markdown frontmatter
+        dc_csv = 'ID,Timestamp,Contents,Attachments\n1,2026-11-28 10:00:00,修复端口监听,https://cdn.example.com/log.txt\n'
+        self.assertEqual(import_via_adapter(self.db, 'discord', dc_csv, group_name='合成DC官方包')['added'], 1)
+
+        slack = json.dumps([{'type': 'message', 'ts': '1764324000.0001', 'user_profile': {'real_name': '陈工'}, 'text': 'Slack 告警链路正常'}], ensure_ascii=False)
+        self.assertEqual(import_via_adapter(self.db, 'slack', slack, group_name='合成Slack频道')['added'], 1)
+
+        gh = json.dumps([{'number': 42, 'state': 'open', 'title': 'Add FTS5 media search', 'body': 'Support media_text',
+                          'html_url': 'https://github.com/example/repo/pull/42', 'created_at': '2026-11-28T11:00:00Z',
+                          'pull_request': {'url': 'https://api.github.com/pr/42'}, 'labels': [{'name': 'enhancement'}],
+                          'user': {'login': 'dev1'},
+                          'comments_list': [{'body': 'LGTM', 'created_at': '2026-11-28T11:05:00Z', 'user': {'login': 'rev1'}}]}])
+        self.assertEqual(import_via_adapter(self.db, 'github', gh, group_name='合成GitHub')['added'], 2)
+
+        md = '---\ndate: 2026-11-28\ntitle: 研发周记\n---\n## 架构重构\n- [ ] 完成离线语音转写队列\n'
+        self.assertEqual(import_via_adapter(self.db, 'markdown', md)['added'], 1)
+        self.assertEqual(search(self.db, '研发周记', '离线语音转写')['total'], 1)
+
+        # 3. Media job queue & media_text write-back indexed by FTS5 + Ask Hub
+        media_msg = json.dumps([
+            {'time': '2026-11-28 12:00:00', 'sender': '语音发送者', 'group': '媒体测试群', 'content': '[语音 12s]', 'kind': '语音'},
+        ], ensure_ascii=False)
+        import_data(self.db, 'media.json', media_msg)
+        enq = enqueue_media_jobs(self.db, group='媒体测试群')
+        self.assertEqual(enq['queued'], 1)
+        listed = list_media_jobs(self.db, status='pending', group='媒体测试群')
+        self.assertEqual(len(listed['jobs']), 1)
+        mid = listed['jobs'][0]['message_id']
+        sub = submit_media_text(self.db, mid, '这段语音讨论了量子化学基组优化与集群排队策略')
+        self.assertEqual(sub['status'], 'done')
+        fts_hit = search(self.db, '媒体测试群', '量子化学基组')
+        self.assertEqual((fts_hit['mode'], fts_hit['total']), ('fts5', 1))
+        ans = ask_hub(self.db, '量子化学基组优化怎么说？', group='媒体测试群')
+        self.assertIn(mid, ans['cited_ids'])
+        self.assertIn('量子化学基组优化', ans['answer'])
+
+        # 4. Multi-account WeChat discovery
+        wx_root = Path(self.tmp.name) / 'xwechat_files'
+        for acct_name in ('wx_acct_a', 'wx_acct_b'):
+            (wx_root / acct_name / 'db_storage' / 'contact').mkdir(parents=True)
+            (wx_root / acct_name / 'db_storage' / 'message').mkdir(parents=True)
+            (wx_root / acct_name / 'db_storage' / 'contact' / 'contact.db').write_bytes(b'x' * 8192)
+            (wx_root / acct_name / 'db_storage' / 'message' / 'message_0.db').write_bytes(b'y' * 8192)
+        accts = list_wechat_accounts(wx_root)
+        self.assertEqual([a['account'] for a in accts], ['wx_acct_a', 'wx_acct_b'])
+        with self.assertRaises(Exception):
+            discover_account(wx_root)
+        chosen, _, shards = discover_account(wx_root, account_filter='wx_acct_b')
+        self.assertEqual((chosen.name, len(shards)), ('wx_acct_b', 1))
 
     def test_bad_input(self):
         with self.assertRaises(ValueError):

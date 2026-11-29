@@ -55,10 +55,17 @@ def _call_chat_completions(messages: list[dict], *, temperature: float = 0.2, op
     return text, cfg
 
 
+def _row_display_text(row: dict, max_len: int = 450) -> str:
+    base = str(row.get('content', '')).replace('\r', ' ').replace('\n', ' ').strip()
+    mt = str(row.get('media_text') or '').replace('\r', ' ').replace('\n', ' ').strip()
+    combined = f'{base} [媒体转写: {mt}]' if mt and mt not in base else base
+    return combined[:max_len]
+
+
 def _build_prompt(group: str, rows: list[dict], focus: str) -> list[dict]:
     lines = []
     for row in rows:
-        content = str(row.get('content', '')).replace('\r', ' ').replace('\n', ' ')[:500]
+        content = _row_display_text(row, 500)
         lines.append(f"[#{row['id']} | {row['ts']} | {row['sender']}] {content}")
     transcript = '\n'.join(lines)
     system = (
@@ -169,7 +176,7 @@ def ask_hub(
     cfg = llm_config()
     if not cfg['configured'] or (not cfg['is_local'] and not allow_remote):
         bullets = [
-            f"- [#{r['id']}] ({r['group_name']} · {r['ts']} · {r['sender']})：{str(r['content']).replace(chr(10), ' ')[:160]}"
+            f"- [#{r['id']}] ({r['group_name']} · {r['ts']} · {r['sender']})：{_row_display_text(r, 160)}"
             for r in rows[:10]
         ]
         note = '未配置本地 AI 模型，以下为基于 FTS5/关键词检索命中的原文证据线索：' if not cfg['configured'] else '当前模型为远端地址且未开启 allow_remote，已降级为本地纯证据检索：'
@@ -177,13 +184,13 @@ def ask_hub(
             'question': question,
             'mode': 'retrieval_only',
             'answer': note + '\n' + '\n'.join(bullets),
-            'evidence': [{'id': r['id'], 'ts': r['ts'], 'group_name': r['group_name'], 'sender': r['sender'], 'content': str(r['content'])[:240]} for r in rows[:15]],
+            'evidence': [{'id': r['id'], 'ts': r['ts'], 'group_name': r['group_name'], 'sender': r['sender'], 'content': _row_display_text(r, 240)} for r in rows[:15]],
             'cited_ids': [int(r['id']) for r in rows[:10]],
             'unverified_citations': [],
         }
 
     lines = [
-        f"[#{r['id']} | {r['group_name']} | {r['ts']} | {r['sender']}] {str(r['content']).replace(chr(10), ' ')[:450]}"
+        f"[#{r['id']} | {r['group_name']} | {r['ts']} | {r['sender']}] {_row_display_text(r, 450)}"
         for r in ordered_evidence
     ]
     messages = [
@@ -207,7 +214,7 @@ def ask_hub(
         'mode': 'rag_llm',
         'model': used_cfg['model'],
         'answer': text,
-        'evidence': [{'id': r['id'], 'ts': r['ts'], 'group_name': r['group_name'], 'sender': r['sender'], 'content': str(r['content'])[:240]} for r in rows[:15]],
+        'evidence': [{'id': r['id'], 'ts': r['ts'], 'group_name': r['group_name'], 'sender': r['sender'], 'content': _row_display_text(r, 240)} for r in rows[:15]],
         'cited_ids': [cid for cid in cited if cid in valid_ids],
         'unverified_citations': [cid for cid in cited if cid not in valid_ids],
     }

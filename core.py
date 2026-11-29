@@ -139,7 +139,14 @@ def _ensure_fts5(conn: sqlite3.Connection) -> bool:
     try:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(messages_fts)").fetchall()]
         trig_sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='messages_au'").fetchone()
-        needs_recreate = (bool(cols) and 'fts_tokens' not in cols) or (trig_sql is not None and 'COALESCE' in (trig_sql[0] or ''))
+        has_unindexed_null = conn.execute(
+            "SELECT 1 FROM messages WHERE fts_tokens IS NULL AND (content_status='provided_text' OR media_text IS NOT NULL) LIMIT 1"
+        ).fetchone() is not None
+        needs_recreate = (
+            (bool(cols) and 'fts_tokens' not in cols)
+            or (trig_sql is not None and 'COALESCE' in (trig_sql[0] or ''))
+            or (bool(cols) and has_unindexed_null)
+        )
         if needs_recreate:
             conn.executescript('''
             DROP TRIGGER IF EXISTS messages_ai;
@@ -152,13 +159,22 @@ def _ensure_fts5(conn: sqlite3.Connection) -> bool:
         ).fetchone() is not None
         if not existed:
             # Backfill BEFORE creating triggers so FTS5 never tries to delete unindexed NULL/stale entries
-            missing = conn.execute("SELECT COUNT(*) FROM messages WHERE fts_tokens IS NULL AND content_status='provided_text'").fetchone()[0]
-            if missing and missing <= 50000:
-                rows = conn.execute("SELECT id, content FROM messages WHERE fts_tokens IS NULL AND content_status='provided_text'").fetchall()
-                conn.executemany(
-                    'UPDATE messages SET fts_tokens=? WHERE id=?',
-                    [(tokenize_cjk_bigrams(r['content']), r['id']) for r in rows],
-                )
+            missing = conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE fts_tokens IS NULL AND (content_status='provided_text' OR media_text IS NOT NULL)"
+            ).fetchone()[0]
+            if missing and missing <= 200000:
+                rows = conn.execute(
+                    "SELECT id, content, content_status, media_text FROM messages WHERE fts_tokens IS NULL AND (content_status='provided_text' OR media_text IS NOT NULL)"
+                ).fetchall()
+                updates = []
+                for r in rows:
+                    parts = []
+                    if r['content_status'] == 'provided_text' and r['content']:
+                        parts.append(str(r['content']))
+                    if r['media_text']:
+                        parts.append(str(r['media_text']))
+                    updates.append((tokenize_cjk_bigrams('\n'.join(parts)), r['id']))
+                conn.executemany('UPDATE messages SET fts_tokens=? WHERE id=?', updates)
         conn.executescript('''
         CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
           content, fts_tokens, sender, group_name,
@@ -852,7 +868,7 @@ def search(conn, group='', keyword='', member='', day='', limit=100, offset=0,
                 if total > 0 or mode == 'fts':
                     sub_sql = (
                         'SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? '
-                        + ('ORDER BY rowid DESC ' if newest_first else 'ORDER BY rank ')
+                        + ('ORDER BY rowid DESC ' if newest_first else ('ORDER BY rank ' if total <= 3000 else 'ORDER BY rowid ASC '))
                         + 'LIMIT ? OFFSET ?'
                     )
                     rids = [r[0] for r in conn.execute(sub_sql, (fts_query, limit, offset))]

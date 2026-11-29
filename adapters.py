@@ -1,12 +1,14 @@
-"""Multi-platform chat & knowledge adapters (Telegram, Discord, GitHub, Markdown)."""
+"""Multi-platform chat & knowledge adapters (Telegram, Discord, GitHub, Slack, Markdown)."""
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
-from datetime import datetime
-from pathlib import Path
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
-from core import import_data
+from core import get_report_timezone, import_data
 
 
 def _flatten_tg_text(raw) -> str:
@@ -18,38 +20,126 @@ def _flatten_tg_text(raw) -> str:
             if isinstance(item, str):
                 parts.append(item)
             elif isinstance(item, dict):
-                parts.append(str(item.get('text') or ''))
+                txt = str(item.get('text') or '')
+                href = str(item.get('href') or '').strip()
+                if href and href not in txt:
+                    parts.append(f'{txt} ({href})' if txt else href)
+                else:
+                    parts.append(txt)
         return ''.join(parts)
     return str(raw or '')
 
 
+def _epoch_to_local(ts_val) -> str:
+    try:
+        sec = float(str(ts_val).strip())
+    except (TypeError, ValueError):
+        return ''
+    if sec <= 0:
+        return ''
+    tz = ZoneInfo(get_report_timezone())
+    return datetime.fromtimestamp(sec, tz=timezone.utc).astimezone(tz).strftime('%Y-%m-%d %H:%M:%S')
+
+
 def convert_telegram_export(raw_json: str, *, group_name: str = '') -> list[dict]:
+    """Convert Telegram Desktop JSON export (result.json) preserving replies, forwards & media."""
     data = json.loads(raw_json)
     chat_name = group_name or str(data.get('name') or 'Telegram Export').strip()
     chat_id = f"tg_{data.get('id', 'chat')}"
+    chat_type_raw = str(data.get('type') or '').lower()
+    chat_type = 'private' if 'personal' in chat_type_raw else ('self' if 'saved' in chat_type_raw else 'group')
+
+    raw_msgs = data.get('messages', []) if isinstance(data, dict) else []
+    snippet_by_id: dict[str, str] = {}
+    for msg in raw_msgs:
+        if isinstance(msg, dict) and msg.get('id') is not None:
+            t = _flatten_tg_text(msg.get('text')).strip().replace('\n', ' ')
+            if t:
+                snippet_by_id[str(msg['id'])] = t[:80]
+
     out = []
-    for msg in data.get('messages', []):
+    for msg in raw_msgs:
         if not isinstance(msg, dict) or msg.get('type') != 'message':
             continue
         text = _flatten_tg_text(msg.get('text')).strip()
-        if not text:
+        tags: list[str] = []
+        fwd = str(msg.get('forwarded_from') or '').strip()
+        if fwd:
+            tags.append(f'[转发自 {fwd}]')
+        reply_id = msg.get('reply_to_message_id')
+        if reply_id is not None:
+            ref = snippet_by_id.get(str(reply_id), '')
+            tags.append(f'[回复 #{reply_id}: {ref}]' if ref else f'[回复 #{reply_id}]')
+
+        kind = 'text'
+        if msg.get('photo'):
+            tags.append(f"[图片 {msg.get('photo')}]")
+            if not text:
+                kind = '图片'
+        elif msg.get('file'):
+            mtype = str(msg.get('media_type') or 'file')
+            fname = str(msg.get('file_name') or msg.get('file') or '')
+            if 'voice' in mtype or 'audio' in mtype:
+                tags.append(f'[语音 {fname}]')
+                if not text:
+                    kind = '语音'
+            elif 'video' in mtype:
+                tags.append(f'[视频 {fname}]')
+                if not text:
+                    kind = '视频'
+            else:
+                tags.append(f'[文件 {fname}]')
+                if not text:
+                    kind = '文件/链接/卡片'
+
+        combined = ' '.join(p for p in [' '.join(tags), text] if p).strip()
+        if not combined:
             continue
         ts = str(msg.get('date') or '').strip()
+        if not ts and msg.get('date_unixtime'):
+            ts = _epoch_to_local(msg.get('date_unixtime'))
         sender = str(msg.get('from') or msg.get('actor') or 'Unknown').strip()
         out.append({
             'time': ts,
             'sender': sender,
-            'content': text,
+            'content': combined,
             'group': chat_name,
             'chat_id': chat_id,
-            'chat_type': 'group',
-            'kind': 'text',
+            'chat_type': chat_type,
+            'kind': kind,
         })
     return out
 
 
-def convert_discord_export(raw_json: str, *, group_name: str = '') -> list[dict]:
-    data = json.loads(raw_json)
+def convert_discord_export(raw_text: str, *, group_name: str = '') -> list[dict]:
+    """Convert DiscordChatExporter JSON or Discord official Data Package (JSON/CSV)."""
+    stripped = raw_text.lstrip('\ufeff').strip()
+    # Official Discord Data Package CSV format: ID,Timestamp,Contents,Attachments
+    if stripped and not stripped.startswith(('{', '[')):
+        reader = csv.DictReader(io.StringIO(stripped))
+        headers = set(reader.fieldnames or [])
+        if {'Timestamp', 'Contents'}.issubset(headers):
+            chat_name = group_name or 'Discord Data Package'
+            out = []
+            for row in reader:
+                content = str(row.get('Contents') or '').strip()
+                att = str(row.get('Attachments') or '').strip()
+                if att:
+                    content = (content + f'\n[附件] {att}').strip()
+                if not content:
+                    continue
+                out.append({
+                    'time': str(row.get('Timestamp') or '').strip(),
+                    'sender': 'DiscordSelf',
+                    'content': content,
+                    'group': chat_name,
+                    'chat_id': f'dc_pkg:{chat_name}',
+                    'chat_type': 'private',
+                    'kind': 'text',
+                })
+            return out
+
+    data = json.loads(stripped)
     channel = data.get('channel') if isinstance(data, dict) else {}
     chat_name = group_name or str((channel or {}).get('name') or 'Discord Channel').strip()
     chat_id = f"dc_{(channel or {}).get('id', 'channel')}"
@@ -58,16 +148,41 @@ def convert_discord_export(raw_json: str, *, group_name: str = '') -> list[dict]
     for msg in msgs:
         if not isinstance(msg, dict):
             continue
-        content = str(msg.get('content') or '').strip()
-        if not content:
+        # Handle both DiscordChatExporter (content/timestamp/author) & official package JSON (Contents/Timestamp)
+        content = str(msg.get('content') if 'content' in msg else (msg.get('Contents') or '')).strip()
+        extras: list[str] = []
+        ref = msg.get('reference') or {}
+        if isinstance(ref, dict) and ref.get('messageId'):
+            extras.append(f"[回复 #{ref['messageId']}]")
+        for att in (msg.get('attachments') or []):
+            if isinstance(att, dict):
+                extras.append(f"[附件 {att.get('fileName') or att.get('filename') or ''} {att.get('url') or ''}]".strip())
+            elif isinstance(att, str) and att.strip():
+                extras.append(f'[附件 {att.strip()}]')
+        if isinstance(msg.get('Attachments'), str) and msg['Attachments'].strip():
+            extras.append(f"[附件 {msg['Attachments'].strip()}]")
+        for emb in (msg.get('embeds') or []):
+            if isinstance(emb, dict):
+                etitle = str(emb.get('title') or '').strip()
+                eurl = str(emb.get('url') or '').strip()
+                edesc = str(emb.get('description') or '').strip()[:240]
+                part = ' '.join(x for x in (etitle, edesc, eurl) if x)
+                if part:
+                    extras.append(f'[卡片] {part}')
+
+        combined = '\n'.join(p for p in [content, ' '.join(extras)] if p).strip()
+        if not combined:
             continue
         author = msg.get('author') or {}
-        sender = str(author.get('nickname') or author.get('name') or 'DiscordUser').strip()
-        ts = str(msg.get('timestamp') or '').strip()
+        sender = str(
+            (author.get('nickname') or author.get('name') or author.get('username'))
+            if isinstance(author, dict) else (msg.get('author') or 'DiscordUser')
+        ).strip() or 'DiscordUser'
+        ts = str(msg.get('timestamp') or msg.get('Timestamp') or '').strip()
         out.append({
             'time': ts,
             'sender': sender,
-            'content': content,
+            'content': combined,
             'group': chat_name,
             'chat_id': chat_id,
             'chat_type': 'group',
@@ -76,7 +191,42 @@ def convert_discord_export(raw_json: str, *, group_name: str = '') -> list[dict]
     return out
 
 
+def convert_slack_export(raw_json: str, *, group_name: str = 'Slack Channel') -> list[dict]:
+    """Convert Slack workspace channel daily JSON export."""
+    items = json.loads(raw_json)
+    if isinstance(items, dict):
+        items = items.get('messages', [])
+    chat_name = group_name or 'Slack Channel'
+    out = []
+    for msg in items:
+        if not isinstance(msg, dict) or msg.get('type') not in (None, 'message'):
+            continue
+        text = str(msg.get('text') or '').strip()
+        files = msg.get('files') or []
+        fdesc = ' '.join(f"[文件 {f.get('name') or f.get('title') or ''}]" for f in files if isinstance(f, dict))
+        combined = ' '.join(p for p in (text, fdesc) if p).strip()
+        if not combined:
+            continue
+        profile = msg.get('user_profile') or {}
+        sender = str(
+            profile.get('display_name') or profile.get('real_name')
+            or msg.get('username') or msg.get('user') or 'SlackUser'
+        ).strip()
+        ts = _epoch_to_local(msg.get('ts'))
+        out.append({
+            'time': ts,
+            'sender': sender,
+            'content': combined,
+            'group': chat_name,
+            'chat_id': f'slack:{chat_name}',
+            'chat_type': 'group',
+            'kind': 'text',
+        })
+    return out
+
+
 def convert_github_issues_json(raw_json: str, *, group_name: str = 'GitHub Issues') -> list[dict]:
+    """Convert GitHub Issues / PRs JSON array or search API response."""
     items = json.loads(raw_json)
     if isinstance(items, dict):
         items = items.get('items', [items])
@@ -89,7 +239,15 @@ def convert_github_issues_json(raw_json: str, *, group_name: str = 'GitHub Issue
         url = str(item.get('html_url') or '').strip()
         user = (item.get('user') or {}).get('login') or 'github'
         ts = str(item.get('created_at') or item.get('updated_at') or '').strip()
-        content = f"#{item.get('number', '')} {title}\n{body}\n{url}".strip()
+        state = str(item.get('state') or '').strip()
+        is_pr = bool(item.get('pull_request'))
+        labels = [
+            str(lb.get('name') if isinstance(lb, dict) else lb)
+            for lb in (item.get('labels') or [])
+            if (lb.get('name') if isinstance(lb, dict) else lb)
+        ]
+        tag_str = ' '.join(f'[{x}]' for x in (['PR' if is_pr else 'Issue'] + ([state] if state else []) + labels[:5]))
+        content = f"{tag_str} #{item.get('number', '')} {title}\n{body}\n{url}".strip()
         if content:
             out.append({
                 'time': ts,
@@ -98,32 +256,87 @@ def convert_github_issues_json(raw_json: str, *, group_name: str = 'GitHub Issue
                 'group': group_name,
                 'chat_id': f'gh:{group_name}',
                 'chat_type': 'web_feed',
-                'kind': 'github_issue',
+                'kind': 'github_pr' if is_pr else 'github_issue',
+            })
+        for comment in (item.get('comments_list') or []):
+            if not isinstance(comment, dict):
+                continue
+            cbody = str(comment.get('body') or '').strip()[:1000]
+            if not cbody:
+                continue
+            cuser = (comment.get('user') or {}).get('login') or 'github'
+            cts = str(comment.get('created_at') or ts).strip()
+            out.append({
+                'time': cts,
+                'sender': str(cuser),
+                'content': f"[评论 #{item.get('number', '')}] {cbody}",
+                'group': group_name,
+                'chat_id': f'gh:{group_name}',
+                'chat_type': 'web_feed',
+                'kind': 'github_comment',
             })
     return out
 
 
 def convert_markdown_notes(raw_text: str, *, group_name: str = 'Markdown Notes') -> list[dict]:
-    """Import bullet/heading notes from Markdown/Obsidian files."""
+    """Import bullet/heading notes from Markdown/Obsidian files (frontmatter & headings aware)."""
     out = []
+    lines = raw_text.splitlines()
     current_day = datetime.now().strftime('%Y-%m-%d')
-    date_re = re.compile(r'^#+\s*(\d{4}-\d{2}-\d{2})')
-    for idx, line in enumerate(raw_text.splitlines(), 1):
-        dm = date_re.match(line.strip())
-        if dm:
-            current_day = dm.group(1)
+    current_heading = ''
+    idx_start = 0
+
+    # Parse optional YAML frontmatter for date/title
+    if lines and lines[0].strip() == '---':
+        for i in range(1, min(len(lines), 40)):
+            if lines[i].strip() == '---':
+                for fm in lines[1:i]:
+                    m_date = re.match(r'^date\s*:\s*["\']?(\d{4}-\d{2}-\d{2})', fm.strip(), re.IGNORECASE)
+                    if m_date:
+                        current_day = m_date.group(1)
+                    m_title = re.match(r'^title\s*:\s*["\']?(.+?)["\']?$', fm.strip(), re.IGNORECASE)
+                    if m_title and group_name == 'Markdown Notes':
+                        group_name = m_title.group(1).strip()
+                idx_start = i + 1
+                break
+
+    date_re = re.compile(r'^#+\s*(\d{4}-\d{2}-\d{2})(.*)$')
+    heading_re = re.compile(r'^(#+)\s+(.+)$')
+    in_fence = False
+    for idx, line in enumerate(lines[idx_start:], 1):
+        stripped = line.strip()
+        if stripped.startswith('```'):
+            in_fence = not in_fence
             continue
-        cleaned = line.strip()
-        if not cleaned or cleaned.startswith('#'):
+        if not in_fence:
+            dm = date_re.match(stripped)
+            if dm:
+                current_day = dm.group(1)
+                rest = dm.group(2).strip(' -—:|')
+                current_heading = rest
+                continue
+            hm = heading_re.match(stripped)
+            if hm:
+                current_heading = hm.group(2).strip()
+                continue
+        if not stripped:
             continue
-        if cleaned.startswith(('- ', '* ', '- [ ] ', '- [x] ')):
+        cleaned = stripped
+        if not in_fence and cleaned.startswith(('- ', '* ', '- [ ] ', '- [x] ', '- [X] ')):
             cleaned = re.sub(r'^[-*]\s+(?:\[[ xX]\]\s+)?', '', cleaned)
         if len(cleaned) < 2:
             continue
+        if current_heading and not cleaned.startswith(f'[{current_heading}]'):
+            content = f'[{current_heading}] {cleaned}'
+        else:
+            content = cleaned
+        sec = (idx - 1) % 60
+        minute = ((idx - 1) // 60) % 60
+        hour = ((idx - 1) // 3600) % 24
         out.append({
-            'time': f'{current_day} 00:00:{min(idx % 60, 59):02d}',
+            'time': f'{current_day} {hour:02d}:{minute:02d}:{sec:02d}',
             'sender': '本地笔记',
-            'content': cleaned,
+            'content': content,
             'group': group_name,
             'chat_id': f'md:{group_name}',
             'chat_type': 'self',
@@ -138,12 +351,14 @@ def import_via_adapter(conn, fmt: str, raw_text: str, *, group_name: str = '') -
         records = convert_telegram_export(raw_text, group_name=group_name)
     elif fmt == 'discord':
         records = convert_discord_export(raw_text, group_name=group_name)
+    elif fmt == 'slack':
+        records = convert_slack_export(raw_text, group_name=group_name or 'Slack Channel')
     elif fmt == 'github':
         records = convert_github_issues_json(raw_text, group_name=group_name or 'GitHub Issues')
     elif fmt == 'markdown':
         records = convert_markdown_notes(raw_text, group_name=group_name or 'Markdown Notes')
     else:
-        raise ValueError('适配器格式必须是 telegram、discord、github 或 markdown')
+        raise ValueError('适配器格式必须是 telegram、discord、slack、github 或 markdown')
     if not records:
         raise ValueError('未从输入数据中解析出有效消息')
     return import_data(conn, f'adapter_{fmt}.json', json.dumps(records, ensure_ascii=False))

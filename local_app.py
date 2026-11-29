@@ -24,7 +24,8 @@ from core import (
     save_custom_topics, save_screen_capture, screen_search, screen_summary,
     search, stats, update_action_item,
 )
-from monitor import IntelligenceMonitor
+from media_pipeline import enqueue_media_jobs, list_media_jobs, submit_media_text
+from monitor import IntelligenceMonitor, test_webhook
 from report_export import export_all_reports
 from reports import data_coverage, period_report
 from sources import (
@@ -32,6 +33,7 @@ from sources import (
     save_alert_rules, update_source_status,
 )
 from visual_boards import build_boards, export_boards_html
+from wechat_snapshot import list_wechat_accounts
 from wechat_source import (
     TARGET_GROUP, allow_any_chat, get_authorized_chats,
     list_wechat_chats, sync_batch_chats, sync_target_chat,
@@ -248,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Content-Security-Policy',
-                         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                         "default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; "
                          "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 
     def respond(self, obj, status=200):
@@ -327,6 +329,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond({'rules': load_alert_rules()})
         if p.path == '/api/topics':
             return self.respond(load_topics())
+        if p.path == '/api/wechat/accounts':
+            wdir = os.environ.get('WBOT_WECHAT_DIR', '').strip()
+            if not wdir:
+                return self.respond({'accounts': [], 'selected': os.environ.get('WBOT_WECHAT_ACCOUNT', '').strip()})
+            try:
+                return self.respond({'accounts': list_wechat_accounts(wdir), 'selected': os.environ.get('WBOT_WECHAT_ACCOUNT', '').strip()})
+            except Exception as exc:
+                return self.respond({'error': str(exc)}, 400)
         if p.path.startswith('/api/'):
             db = None
             try:
@@ -364,6 +374,11 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 elif p.path == '/api/conflicts':
                     result = list_conflicts(db, resolution=q.get('resolution', ''), limit=min(int(q.get('limit', '100')), 500))
+                elif p.path == '/api/media-jobs':
+                    result = list_media_jobs(
+                        db, status=q.get('status', ''), group=q.get('group', ''),
+                        limit=min(int(q.get('limit', '50')), 200),
+                    )
                 elif p.path == '/api/action-items':
                     result = manage_action_items(
                         db,
@@ -411,8 +426,13 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 if db is not None:
                     db.close()
-        static = {'/': ('index.html', 'text/html'), '/style.css': ('style.css', 'text/css'),
-                  '/app.js': ('app.js', 'application/javascript')}
+        static = {
+            '/': ('index.html', 'text/html'),
+            '/style.css': ('style.css', 'text/css'),
+            '/app.js': ('app.js', 'application/javascript'),
+            '/manifest.json': ('manifest.json', 'application/manifest+json'),
+            '/sw.js': ('sw.js', 'application/javascript'),
+        }
         item = static.get(p.path)
         if not item:
             return self.respond({'error': '页面不存在'}, 404)
@@ -434,7 +454,8 @@ class Handler(BaseHTTPRequestHandler):
             '/api/history/start', '/api/auto/config', '/api/topics',
             '/api/ai/summarize', '/api/ask', '/api/briefings/generate',
             '/api/action-items/create', '/api/action-items/update', '/api/conflicts/resolve',
-            '/api/boards/export', '/api/monitor/config',
+            '/api/media-jobs/enqueue', '/api/media-jobs/submit',
+            '/api/boards/export', '/api/monitor/config', '/api/monitor/test-webhook',
             '/api/sources/add', '/api/sources/toggle', '/api/sources/remove',
             '/api/sources/poll', '/api/alert-rules', '/api/alerts/read',
             '/api/shutdown',
@@ -490,6 +511,27 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/conflicts/resolve':
                 db = connect()
                 return self.respond(resolve_conflict(db, obj.get('id'), obj.get('action', '')))
+            if self.path == '/api/media-jobs/enqueue':
+                db = connect()
+                return self.respond(enqueue_media_jobs(
+                    db, group=obj.get('group', ''), media_types=obj.get('media_types'),
+                    limit=int(obj.get('limit', 200)),
+                ))
+            if self.path == '/api/media-jobs/submit':
+                db = connect()
+                return self.respond(submit_media_text(
+                    db, obj.get('message_id'), obj.get('text', ''),
+                    media_type=obj.get('media_type', ''), error=obj.get('error', ''),
+                ))
+            if self.path == '/api/monitor/test-webhook':
+                url = str(obj.get('webhook_url') or '').strip()
+                if not url:
+                    with MONITOR.lock:
+                        url = str(MONITOR.state.get('webhook_url') or '').strip()
+                if not url:
+                    raise ValueError('请先填写 Webhook 地址')
+                ok = test_webhook(url)
+                return self.respond({'ok': ok, 'message': '测试通知已发送' if ok else 'Webhook 请求失败，请检查地址与连通性'})
             if self.path == '/api/wechat/start':
                 return self.respond(JOBS.start(obj.get('group', ''), obj.get('delay', 10)))
             if self.path == '/api/wechat/save':
@@ -588,7 +630,7 @@ def main():
     except OSError as exc:
         print('所选端口可能被占用：', exc)
         sys.exit(1)
-    print(f'\nW-BOT Hub v0.4.0 已启动：http://127.0.0.1:{port}')
+    print(f'\nW-BOT Hub v0.5.0 已启动：http://127.0.0.1:{port}')
     print(f'当前报告时区：{get_report_timezone()}')
     print('请在浏览器打开上面的本机地址；按 Ctrl+C 退出。\n')
     AUTO_REPORTS.start()

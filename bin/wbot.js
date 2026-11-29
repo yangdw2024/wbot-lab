@@ -8,11 +8,11 @@ const { spawn } = require('child_process');
 const usage = `W-BOT Hub (wbot-lab) — Windows local chat & intelligence hub
 
 Usage:
-  wbot-hub --data-dir ABSOLUTE_PATH [--python PATH] [--chat NAME]... [--group NAME] [--allow-all-chats] [--wechat-dir ABSOLUTE_PATH] [--timezone IANA_TZ] [--auto] [--watch] [--browser] [--port PORT]
-  wbot-hub mcp --data-dir ABSOLUTE_PATH [--python PATH] [--timezone IANA_TZ] [--wechat-dir ABSOLUTE_PATH] [--allow-all-chats] [--enable-live-sync]
+  wbot-hub --data-dir ABSOLUTE_PATH [--python PATH] [--chat NAME]... [--group NAME] [--allow-all-chats] [--wechat-dir ABSOLUTE_PATH] [--account NAME] [--timezone IANA_TZ] [--auto] [--watch] [--browser] [--port PORT]
+  wbot-hub mcp --data-dir ABSOLUTE_PATH [--python PATH] [--timezone IANA_TZ] [--wechat-dir ABSOLUTE_PATH] [--account NAME] [--allow-all-chats] [--enable-live-sync]
   wbot-hub boards --data-dir ABSOLUTE_PATH [--python PATH] [--chat NAME] [--out PATH] [--anonymize] [--timezone IANA_TZ]
-  wbot-hub doctor --data-dir ABSOLUTE_PATH [--python PATH] [--wechat-dir ABSOLUTE_PATH] [--timezone IANA_TZ]
-  wbot-hub tray --data-dir ABSOLUTE_PATH [--python PATH] [--wechat-dir ABSOLUTE_PATH] [--allow-all-chats] [--timezone IANA_TZ] [--browser] [--port PORT]
+  wbot-hub doctor --data-dir ABSOLUTE_PATH [--python PATH] [--wechat-dir ABSOLUTE_PATH] [--account NAME] [--timezone IANA_TZ]
+  wbot-hub tray --data-dir ABSOLUTE_PATH [--python PATH] [--wechat-dir ABSOLUTE_PATH] [--account NAME] [--allow-all-chats] [--timezone IANA_TZ] [--browser] [--port PORT]
 
 --data-dir         Required writable location for analysis DB, temporary files and reports.
 --python           Existing Python 3.10+ executable; alternatively set WBOT_PYTHON.
@@ -20,6 +20,7 @@ Usage:
 --group            Legacy alias for --chat.
 --allow-all-chats  Allow discovering and syncing any local WeChat chat (default off).
 --wechat-dir       The absolute path containing WeChat account directories.
+--account          Select a specific WeChat account directory name when multiple accounts exist.
 --timezone         IANA timezone for calendar reports (default Asia/Singapore, e.g. Asia/Shanghai or America/Phoenix).
 --auto             Enable daily updates on first run; requires --chat/--group and --wechat-dir.
 --watch            Start near-real-time intelligence monitor & alert watcher on launch.
@@ -47,7 +48,7 @@ function main(argv) {
   if (['mcp', 'boards', 'doctor', 'tray'].includes(argv[0])) { mode = argv[0]; argv = argv.slice(1); }
   const args = {};
   const chats = [];
-  const valueFlags = new Set(['--data-dir', '--python', '--group', '--chat', '--wechat-dir', '--port', '--timezone', '--out']);
+  const valueFlags = new Set(['--data-dir', '--python', '--group', '--chat', '--wechat-dir', '--account', '--port', '--timezone', '--out']);
   const boolFlags = new Set(['--auto', '--watch', '--browser', '--allow-all-chats', '--enable-live-sync', '--anonymize']);
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
@@ -98,6 +99,7 @@ function main(argv) {
     PYTHONIOENCODING: 'utf-8',
   };
   if (args['--allow-all-chats']) env.WBOT_ALLOW_ANY_CHAT = '1';
+  if (args['--account']) env.WBOT_WECHAT_ACCOUNT = args['--account'];
   if (args['--enable-live-sync']) env.WBOT_MCP_LIVE_SYNC = '1';
   if (args['--timezone']) env.WBOT_TIMEZONE = args['--timezone'];
   if (args['--auto']) env.WBOT_AUTO_REPORTS = '1';

@@ -30,8 +30,14 @@ def run_doctor(*, wechat_dir: str = '') -> dict:
         integrity = db.execute('PRAGMA quick_check').fetchone()[0]
         msg_cnt = db.execute('SELECT COUNT(*) FROM messages').fetchone()[0]
         fts_ok = db.execute("SELECT 1 FROM sqlite_master WHERE name='messages_fts'").fetchone() is not None
+        open_conflicts = db.execute("SELECT COUNT(*) FROM sync_conflicts WHERE resolution='open'").fetchone()[0]
+        pending_media = db.execute("SELECT COUNT(*) FROM media_jobs WHERE status='pending'").fetchone()[0]
         db.close()
-        checks.append({'name': 'database', 'ok': integrity == 'ok', 'detail': f'quick_check={integrity}, messages={msg_cnt}, fts5={fts_ok}'})
+        checks.append({
+            'name': 'database',
+            'ok': integrity == 'ok',
+            'detail': f'quick_check={integrity}, messages={msg_cnt}, fts5={fts_ok}, open_conflicts={open_conflicts}, pending_media={pending_media}',
+        })
     except Exception as exc:
         checks.append({'name': 'database', 'ok': False, 'detail': str(exc)})
 
@@ -44,9 +50,14 @@ def run_doctor(*, wechat_dir: str = '') -> dict:
     wdir = (wechat_dir or os.environ.get('WBOT_WECHAT_DIR', '')).strip()
     if wdir:
         try:
-            from wechat_snapshot import discover_account
+            from wechat_snapshot import discover_account, list_wechat_accounts
+            accounts = list_wechat_accounts(wdir)
             acct, _, shards = discover_account(wdir)
-            checks.append({'name': 'wechat_account', 'ok': True, 'detail': f'account={acct.name}, shards={len(shards)}'})
+            checks.append({
+                'name': 'wechat_account',
+                'ok': True,
+                'detail': f'account={acct.name}, shards={len(shards)}, total_accounts={len(accounts)}',
+            })
         except Exception as exc:
             checks.append({'name': 'wechat_account', 'ok': False, 'detail': str(exc)})
     else:

@@ -161,15 +161,13 @@ def send_windows_toast(title: str, body: str) -> bool:
         return False
 
 
-def dispatch_webhook(webhook_url: str, alerts: list[dict], *, opener=None) -> bool:
-    """Opt-in outbound JSON notification for triggered alerts."""
-    url = str(webhook_url or '').strip()
-    if not url or not alerts:
-        return False
-    parsed = urlparse(url)
-    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
-        return False
-    payload = {
+def _build_webhook_payload(url: str, alerts: list[dict]) -> dict:
+    """Build multi-platform compatible webhook JSON (Feishu, DingTalk, WeCom, Discord & generic)."""
+    summary_text = '\n'.join(
+        f"[{a['severity'].upper()}] {a['group_name']} · {a['sender']}: {a['snippet'][:100]}"
+        for a in alerts[:5]
+    )
+    payload: dict = {
         'source': 'wbot-lab',
         'count': len(alerts),
         'alerts': [
@@ -180,11 +178,32 @@ def dispatch_webhook(webhook_url: str, alerts: list[dict], *, opener=None) -> bo
             }
             for a in alerts[:10]
         ],
-        'text': '\n'.join(f"[{a['severity'].upper()}] {a['group_name']} · {a['sender']}: {a['snippet'][:90]}" for a in alerts[:5]),
+        'text': summary_text,
     }
+    low_url = url.lower()
+    if 'feishu.cn' in low_url or 'larksuite.com' in low_url:
+        payload['msg_type'] = 'text'
+        payload['content'] = {'text': f'W-BOT Hub 告警 ({len(alerts)} 条)\n' + summary_text}
+    elif 'dingtalk.com' in low_url or 'qyapi.weixin.qq.com' in low_url:
+        payload['msgtype'] = 'text'
+        payload['text'] = {'content': f'W-BOT Hub 告警 ({len(alerts)} 条)\n' + summary_text}
+    elif 'discord.com/api/webhooks' in low_url or 'discordapp.com/api/webhooks' in low_url:
+        payload['content'] = f'**W-BOT Hub 告警 ({len(alerts)} 条)**\n' + summary_text
+    return payload
+
+
+def dispatch_webhook(webhook_url: str, alerts: list[dict], *, opener=None) -> bool:
+    """Opt-in outbound JSON notification for triggered alerts."""
+    url = str(webhook_url or '').strip()
+    if not url or not alerts:
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+        return False
+    payload = _build_webhook_payload(url, alerts)
     req = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-        headers={'Content-Type': 'application/json'}, method='POST',
+        headers={'Content-Type': 'application/json', 'User-Agent': 'W-BOT-Hub/0.5'}, method='POST',
     )
     open_fn = opener or urllib.request.urlopen
     try:
@@ -195,12 +214,26 @@ def dispatch_webhook(webhook_url: str, alerts: list[dict], *, opener=None) -> bo
         return False
 
 
+def test_webhook(webhook_url: str, *, opener=None) -> bool:
+    """Send a synthetic test alert to verify a configured webhook endpoint."""
+    sample = [{
+        'rule_name': 'Webhook 连通性测试',
+        'severity': 'info',
+        'group_name': 'W-BOT Hub',
+        'sender': 'System',
+        'ts': datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S'),
+        'snippet': '这是一条由 W-BOT Hub 发出的测试通知，说明 Webhook 推送通路正常。',
+    }]
+    return dispatch_webhook(webhook_url, sample, opener=opener)
+
+
 class IntelligenceMonitor:
     """Background near-real-time watcher across WeChat chats and Web URLs."""
 
     def __init__(self, config_path=None, connect_fn=None, sync_wechat_fn=None, fetch_web_fn=None):
         self.config_path = Path(config_path) if config_path else monitor_config_path()
         self.connect_fn = connect_fn or connect
+        self._use_default_wechat_sync = sync_wechat_fn is None
         self.sync_wechat_fn = sync_wechat_fn or (lambda chat: sync_target_chat(chat, allow_any=True))
         self.fetch_web_fn = fetch_web_fn or fetch_and_ingest_web_source
         self.lock = threading.RLock()
@@ -368,7 +401,7 @@ class IntelligenceMonitor:
                     due_web.append(src)
 
             # Batch multiple due WeChat chats into a single snapshot pass when using default sync
-            if len(due_wechat) > 1 and self.sync_wechat_fn is not None and not hasattr(self, '_custom_single_sync'):
+            if len(due_wechat) > 1 and self._use_default_wechat_sync:
                 wechat_dir = os.environ.get('WBOT_WECHAT_DIR', '').strip()
                 skip_wx = False
                 if not force and wechat_dir:

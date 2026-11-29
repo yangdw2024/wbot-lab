@@ -14,6 +14,31 @@ class SnapshotError(RuntimeError):
     pass
 
 
+def list_wechat_accounts(root) -> list[dict]:
+    """List all WeChat account directories containing contact.db and message shards."""
+    root = Path(root).resolve(strict=True)
+    found = []
+    for account in sorted(root.iterdir(), key=lambda p: p.name):
+        if not account.is_dir():
+            continue
+        storage = account / 'db_storage'
+        contact = storage / 'contact' / 'contact.db'
+        folder = storage / 'message'
+        if not contact.is_file() or not folder.is_dir():
+            continue
+        shards = sorted(p for p in folder.iterdir() if p.is_file() and re.fullmatch(r'message_\d+\.db', p.name))
+        if shards and any(p.stat().st_size > 4096 for p in shards):
+            total_size = sum(p.stat().st_size for p in shards)
+            latest_mtime = max(p.stat().st_mtime for p in shards)
+            found.append({
+                'account': account.name,
+                'shards': len(shards),
+                'size_bytes': total_size,
+                'latest_mtime': int(latest_mtime),
+            })
+    return found
+
+
 def discover_account(root, account_filter=None):
     root = Path(root).resolve(strict=True)
     account_filter = (account_filter if account_filter is not None else os.environ.get('WBOT_WECHAT_ACCOUNT', '')).strip()
@@ -32,7 +57,9 @@ def discover_account(root, account_filter=None):
         if shards and any(p.stat().st_size > 4096 for p in shards):
             candidates.append((account, contact, shards))
     if len(candidates) != 1:
-        raise SnapshotError('无法唯一确定有消息数据的微信账号目录；请核对本机账号或设置 --account')
+        names = [c[0].name for c in candidates]
+        hint = f'（检测到 {len(names)} 个候选账号：{", ".join(names[:5])}）' if len(names) > 1 else ''
+        raise SnapshotError(f'无法唯一确定有消息数据的微信账号目录{hint}；请核对本机账号或设置 --account')
     account, contact, shards = candidates[0]
     for path in [contact] + shards:
         if not path.resolve(strict=True).is_relative_to(account.resolve(strict=True)):

@@ -23,20 +23,20 @@ W-BOT Lab 允许你在本机安全、只读地导入已登录桌面端微信（4
 
 ---
 
-## 核心特性（v0.4.0 · W-BOT Hub）
+## 核心特性（v0.5.0 · W-BOT Hub）
 
-- **群聊 + 私聊 + 本人备忘 + 网页/RSS 全支持**：
-  - 支持 `@chatroom` 群聊、私聊联系人、文件传输助手、本人备忘窗口以及外部 **RSS / Atom / GitHub Releases / JSON / 网页**，新增 `<appmsg>` XML 富媒体卡片（链接标题、引用回复、文件、位置）与系统消息深度解析（`wechat_msg_parser.py`）。
-  - 支持单快照多会话批处理与 `sort_seq` 高水位增量同步，以及 `adapters.py`（Telegram / Discord / GitHub / Markdown 导入适配器）。
-- **Ask Hub 证据问答、跨源简报与 Bug/待办看板**：
-  - 启用 CJK 二元分词 FTS5 全文检索（10 万级数据毫秒级命中），提供 **Ask Hub** 问答（严格引用 `[#ID]`，防提示词注入）与 **每日/每周跨源情报简报**（`briefing.py`）。
-  - 持久化 **Bug 与待办行动看板**（`action_items`），支持状态流转（待处理 / 进行中 / 已完成 / 已忽略）与手工新增。
-- **实时监控、多信息源订阅与告警降噪（`monitor.py` / `sources.py` / `web_ingest.py`）**：
-  - 微信巡检采用数据库文件指纹快检，网页源支持 `ETag`/`Last-Modified` 条件请求与安全 SSRF 防护；重要告警支持**冷却时间窗聚合去重**与 Windows 桌面弹窗/浏览器通知/Webhook。
-- **增强型 MCP Server 与 Windows 托盘/诊断（`tray_app.py`）**：
-  - 提供 **18 个基础工具**（新增 `ask_hub`、`generate_briefing`、`list_action_items`、`update_action_item`、`list_alerts`、`list_sources` 等）+ 2 个可选实时同步工具；CLI 提供 `wbot-hub` 别名及 `doctor` 健康诊断、`tray` 常驻守护与 `boards` 独立可视化导出。
+- **群聊 + 私聊 + 本人备忘 + 网页/RSS + 多平台导入全支持**：
+  - 支持 `@chatroom` 群聊、私聊联系人、文件传输助手、本人备忘窗口、多微信账号筛选（`--account`）以及外部 **RSS / Atom / GitHub Releases / JSON / 网页**，内置 `<appmsg>` XML 富媒体卡片（链接标题、引用回复、文件、位置）与系统消息深度解析（`wechat_msg_parser.py`）。
+  - 支持单快照多会话批处理与 `sort_seq` 高水位增量同步，以及完整多平台适配器（`adapters.py`：Telegram 转发/回复/附件、DiscordChatExporter 与官方数据包 CSV/JSON、Slack JSON、GitHub Issues/PR、Markdown/Obsidian 笔记，均可在看板直接导入）。
+- **Ask Hub 证据问答、跨源简报、媒体转写队列与 Bug/待办看板**：
+  - 启用 CJK 二元分词 FTS5 全文检索（10 万级数据 ~51ms 命中，支持旧库 NULL 自愈与 `media_text` 联合索引），提供 **Ask Hub** 问答（点击 `[#ID]` 直达原文上下文，防提示词注入）与 **每日/每周跨源情报简报**（`briefing.py` + 历史简报回溯）。
+  - 新增本地 **媒体转写/OCR 任务队列**（`media_pipeline.py`），支持语音/图片转写文本回写并即时进入 FTS5 检索；持久化 **Bug 与待办行动看板**（`action_items`），支持状态流转与手工新增。
+- **实时监控、多平台 Webhook 推送与告警降噪（`monitor.py` / `sources.py` / `web_ingest.py`）**：
+  - 微信巡检采用数据库文件指纹快检，网页源支持 `ETag`/`Last-Modified` 条件请求与安全 SSRF 防护；重要告警支持**冷却时间窗聚合去重**与 Windows 桌面弹窗/浏览器通知/**飞书·钉钉·企业微信·Discord·通用 Webhook**（支持一键测试推送）。
+- **增强型 MCP Server、Windows 托盘/诊断与轻量 PWA（`tray_app.py` / `sw.js`）**：
+  - 提供 **20 个基础工具**（含 `ask_hub`、`generate_briefing`、`list_action_items`、`update_action_item`、`list_media_jobs`、`submit_media_text`、`list_alerts`、`list_sources` 等）+ 2 个可选实时同步工具；CLI 提供 `wbot-hub` 别名、`--account`、`doctor` 健康诊断、`tray` 常驻守护与 `boards` 导出；看板支持仅缓存静态壳的轻量 PWA 离线外壳（绝不缓存 `/api/*`）。
 - **数据完整性与安全护栏**：
-  - SQLCipher 页级 HMAC 校验 + SQLite WAL 已提交帧验证；发现源记录冲突时整批中止并记录至 `sync_conflicts` 审计表，支持在接口中审计裁决（`keep_old` / `accept_new` / `ignore`）。
+  - SQLCipher 页级 HMAC 校验 + SQLite WAL 已提交帧验证；发现源记录冲突时整批中止并记录至 `sync_conflicts` 审计表，支持在看板可视化裁决（`keep_old` / `accept_new` / `ignore`）。
 
 ---
 

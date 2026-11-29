@@ -1,7 +1,7 @@
 {
   "name": "@yangdw2024/wbot-lab",
-  "version": "0.4.0",
-  "description": "W-BOT Hub: Local-first Windows WeChat & Web intelligence hub, real-time alerts, visual boards, briefings and MCP",
+  "version": "0.5.0",
+  "description": "W-BOT Hub: Local-first Windows WeChat & multi-source intelligence hub, real-time alerts, visual boards, briefings, media pipeline and MCP",
   "license": "MIT",
   "contentPolicy": {"class": "dual-use"},
   "repository": {"type": "git", "url": "https://github.com/yangdw2024/wbot-lab.git"},
@@ -18,6 +18,7 @@
     "*.js",
     "*.html",
     "*.css",
+    "manifest.json",
     "sample.csv",
     "requirements-wechat.txt",
     "LICENSE",

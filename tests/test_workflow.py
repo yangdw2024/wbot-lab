@@ -575,7 +575,7 @@ class HttpWorkflowTests(unittest.TestCase):
 class McpProcessTests(unittest.TestCase):
     def test_invalid_frame_then_utf8_tools_list(self):
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
-            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'mcp_server.py'):
+            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'media_pipeline.py', 'mcp_server.py'):
                 shutil.copy2(ROOT / name, Path(tmp) / name)
             env = os.environ.copy()
             env.pop('PYTHONIOENCODING', None)
@@ -588,13 +588,13 @@ class McpProcessTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors='replace'))
             responses = [json.loads(line) for line in proc.stdout.decode('utf-8').splitlines()]
             self.assertEqual(responses[0]['error']['code'], -32700)
-            self.assertEqual(len(responses[2]['result']['tools']), 18)
+            self.assertEqual(len(responses[2]['result']['tools']), 20)
 
     def test_real_mcp_sdk_period_report(self):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
-            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'mcp_server.py'):
+            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'media_pipeline.py', 'mcp_server.py'):
                 shutil.copy2(ROOT / name, Path(tmp) / name)
             async def run_client():
                 params=StdioServerParameters(command=sys.executable,args=['-B',str(Path(tmp)/'mcp_server.py')],
@@ -604,7 +604,7 @@ class McpProcessTests(unittest.TestCase):
                     async with ClientSession(reader,writer,read_timeout_seconds=15) as session:
                         await session.initialize()
                         listing=await session.list_tools()
-                        self.assertEqual(len(listing.tools),18)
+                        self.assertEqual(len(listing.tools),20)
                         response=await session.call_tool('get_period_report',{'group':'测试群','period':'year','anchor':'2026-11-20'})
                         self.assertFalse(response.is_error)
                         result=json.loads(response.content[0].text)
@@ -717,6 +717,91 @@ class UpgradeFeatureTests(unittest.TestCase):
         finally:
             contact_db.close()
             msg_db.close()
+
+    def test_legacy_v030_schema_migration_and_fts5_self_heal(self):
+        legacy_path = Path(self.tmp.name) / 'legacy_v030.sqlite3'
+        raw = sqlite3.connect(str(legacy_path))
+        raw.executescript('''
+        CREATE TABLE chats (
+          chat_key TEXT PRIMARY KEY,
+          display_name TEXT NOT NULL,
+          chat_type TEXT NOT NULL DEFAULT 'group',
+          alias_names TEXT NOT NULL DEFAULT '[]',
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE messages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          digest TEXT UNIQUE NOT NULL,
+          group_name TEXT NOT NULL,
+          sender TEXT NOT NULL,
+          ts TEXT NOT NULL,
+          content TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'text',
+          imported_at TEXT NOT NULL,
+          source TEXT NOT NULL
+        );
+        INSERT INTO chats VALUES ('legacy_room@chatroom', '老版本测试群', 'group', '[]', '2026-10-01T00:00:00');
+        INSERT INTO messages(digest,group_name,sender,ts,content,kind,imported_at,source)
+        VALUES ('d1','老版本测试群','老王','2026-10-01 10:00:00','讨论分布式缓存雪崩恢复方案','text','2026-10-01T10:00:00','legacy');
+        CREATE VIRTUAL TABLE messages_fts USING fts5(content, sender, group_name, content='messages', content_rowid='id');
+        INSERT INTO messages_fts(messages_fts) VALUES('rebuild');
+        ''')
+        raw.commit()
+        raw.close()
+
+        migrated = core.connect(legacy_path)
+        try:
+            chats_cols = {r[1] for r in migrated.execute('PRAGMA table_info(chats)')}
+            self.assertIn('last_sort_seq', chats_cols)
+            self.assertIn('last_sync_at', chats_cols)
+            msg_row = migrated.execute('SELECT fts_tokens FROM messages WHERE id=1').fetchone()
+            self.assertTrue(msg_row['fts_tokens'])
+            # Updating a migrated row must NOT raise database disk image is malformed
+            with migrated:
+                migrated.execute("UPDATE messages SET media_text='补充说明' WHERE id=1")
+            res = core.search(migrated, '老版本测试群', '缓存雪崩')
+            self.assertEqual((res['mode'], res['total']), ('fts5', 1))
+        finally:
+            migrated.close()
+
+    def test_real_http_webhook_delivery_and_platform_payloads(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from monitor import _build_webhook_payload, dispatch_webhook, test_webhook
+
+        received = []
+
+        class WebhookCatcher(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length', '0'))
+                received.append(json.loads(self.rfile.read(length).decode('utf-8')))
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+
+        srv = HTTPServer(('127.0.0.1', 0), WebhookCatcher)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f'http://127.0.0.1:{port}/hook'
+            ok = test_webhook(url)
+            self.assertTrue(ok)
+            self.assertEqual(len(received), 1)
+            self.assertEqual(received[0]['source'], 'wbot-lab')
+            self.assertEqual(received[0]['count'], 1)
+
+            sample = [{'rule_name': 'R', 'severity': 'high', 'group_name': 'G', 'sender': 'S', 'ts': '2026-11-29 10:00:00', 'snippet': 'boom'}]
+            self.assertEqual(_build_webhook_payload('https://open.feishu.cn/open-apis/bot/v2/hook/x', sample)['msg_type'], 'text')
+            self.assertEqual(_build_webhook_payload('https://oapi.dingtalk.com/robot/send?access_token=x', sample)['msgtype'], 'text')
+            self.assertIn('content', _build_webhook_payload('https://discord.com/api/webhooks/1/2', sample))
+            self.assertTrue(dispatch_webhook(url, sample))
+            self.assertEqual(len(received), 2)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == '__main__':
