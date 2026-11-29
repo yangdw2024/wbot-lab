@@ -7,7 +7,7 @@
 - Add configurable IANA timezones (`--timezone` / `WBOT_TIMEZONE`) and customizable topic rules (`topics.json`, including built-in Bug/Troubleshooting topic).
 - Add zero-network Bug/TODO/code/link extractor (`extract_action_items`), message context viewer (`get_chat_context`), regex search, date-range pagination, SQLite FTS5 indexing, and optional opt-in AI semantic summary (`ai_summary.py`).
 - Enforce atomic conflict abort + `sync_conflicts` audit logging in `wechat_ingest.py`.
-- Upgrade MCP toolset (11 read-only tools + 2 opt-in live-sync tools) and overhaul UI, Chinese-first README, MIT LICENSE, and synthetic mock data generator.
+- Upgrade MCP toolset (12 read-only tools + 2 opt-in live-sync tools), add `visual_boards.py` multi-dimensional leaderboards & standalone HTML dashboard export (`wbot-lab boards`), `docs/WORKFLOW_GUIDE.md`, and reusable `skill/wbot-chat-intel` package.
 
 ## 0.2.2
 

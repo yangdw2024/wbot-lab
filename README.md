@@ -34,7 +34,10 @@ W-BOT Lab 允许你在本机安全、只读地导入已登录桌面端微信（4
   - 支持多关键词、正则表达式、日期范围、发送者与会话类型筛选，并带分页及消息上下文回查。
   - 按日、周一至周日周、月、年生成带消息 `#ID` 证据的 Markdown 报告，支持自定义 IANA 时区（`--timezone Asia/Shanghai` / `America/Phoenix` 等）。
 - **增强型 MCP Server**：
-  - 提供 `list_groups`、`list_chats`、`get_group_stats`、`get_daily_report`、`get_member_profile`、`search_messages`、`get_data_coverage`、`get_period_report`、`get_messages_by_range`、`extract_action_items`、`get_chat_context` 共 11 个只读分析工具；显式传入 `--enable-live-sync` 时额外开放 `list_live_wechat_chats` 与 `sync_wechat_chat`。
+  - 提供 `list_groups`、`list_chats`、`get_group_stats`、`get_daily_report`、`get_member_profile`、`search_messages`、`get_data_coverage`、`get_period_report`、`get_messages_by_range`、`extract_action_items`、`get_chat_context`、`get_visual_boards` 共 12 个只读分析工具；显式传入 `--enable-live-sync` 时额外开放 `list_live_wechat_chats` 与 `sync_wechat_chat`。
+- **多维榜单与独立 HTML 可视化（`visual_boards.py` / `wbot-lab boards`）**：
+  - 一键生成成员发言活跃榜、24 小时昼夜热力图、星期分布、每日趋势、AI 模型/工具热度榜、分享域名资源榜、峰值活跃日榜与 Bug/待办榜，支持 `--anonymize` 成员打码导出。
+  - 完整端到端工作流与多平台泛化指南见 [docs/WORKFLOW_GUIDE.md](docs/WORKFLOW_GUIDE.md)，配套通用技能位于 [skill/wbot-chat-intel/SKILL.md](skill/wbot-chat-intel/SKILL.md)。
 - **数据完整性与安全护栏**：
   - SQLCipher 页级 HMAC 校验 + SQLite WAL 已提交帧验证；发现源记录冲突时整批中止并记录至 `sync_conflicts` 审计表，避免静默覆盖。
 

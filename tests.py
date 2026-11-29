@@ -2,6 +2,7 @@ import json, tempfile, unittest
 from pathlib import Path
 from core import connect, import_data, groups, stats, daily_report, member_profile, search, parse_records, extract_action_items, get_chat_context
 from mcp_server import handle
+from visual_boards import build_boards, render_boards_html
 
 
 class WbotTests(unittest.TestCase):
@@ -58,7 +59,22 @@ class WbotTests(unittest.TestCase):
         info = handle({'method': 'initialize'})
         self.assertIn('serverInfo', info)
         tools = handle({'method': 'tools/list'})
-        self.assertEqual(len(tools['tools']), 11)
+        self.assertEqual(len(tools['tools']), 12)
+
+    def test_visual_boards_and_anonymize(self):
+        data = json.dumps([
+            {'time': '2026-11-06 10:00:00', 'sender': '张三', 'group': '合成研发群', 'content': 'GPT 与 Codex 对比 https://github.com/example/a'},
+            {'time': '2026-11-06 11:00:00', 'sender': '李四', 'group': '合成研发群', 'content': 'bug: 端口报错 <script>alert(1)</script>'},
+        ], ensure_ascii=False)
+        import_data(self.db, 'boards.json', data)
+        boards = build_boards(self.db, '合成研发群', anonymize=True)
+        self.assertEqual(boards['summary']['total_messages'], 2)
+        self.assertEqual(boards['domain_board'][0]['domain'], 'github.com')
+        self.assertTrue(all(m['name'].startswith('成员_') for m in boards['member_board']))
+        rendered = render_boards_html(boards)
+        self.assertIn('多维榜单与可视化看板', rendered)
+        self.assertNotIn('<script>alert(1)</script>', rendered)
+        self.assertNotIn('张三', rendered)
 
     def test_bad_input(self):
         with self.assertRaises(ValueError):

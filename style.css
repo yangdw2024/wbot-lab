@@ -52,4 +52,8 @@
 .ai-controls label{display:grid;gap:6px;color:#78879a;font-size:12px}
 .ai-controls input{border:1px solid #dde5ef;border-radius:8px;padding:9px 10px}
 .ai-output{white-space:pre-wrap;background:#fafcff;border:1px solid #e7ebf1;border-radius:10px;padding:14px;line-height:1.7;margin-top:12px}
-@media(max-width:960px){.ai-controls{grid-template-columns:1fr}}
+.heat-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:6px;margin-top:8px}
+.heat-cell{border-radius:8px;padding:8px 4px;text-align:center}
+.heat-cell b{display:block;font-size:12px}
+.heat-cell small{font-size:10px;opacity:.9}
+@media(max-width:960px){.ai-controls{grid-template-columns:1fr}.heat-grid{grid-template-columns:repeat(6,1fr)}}

@@ -13,6 +13,7 @@ assert.strictEqual(run.status, 0);
 assert(run.stdout.includes('--data-dir'));
 assert(run.stdout.includes('--chat'));
 assert(run.stdout.includes('--timezone'));
+assert(run.stdout.includes('boards'));
 
 run = invoke('--data-dir', 'relative-path');
 assert.notStrictEqual(run.status, 0);

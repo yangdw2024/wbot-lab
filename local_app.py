@@ -22,6 +22,7 @@ from core import (
 )
 from report_export import export_all_reports
 from reports import data_coverage, period_report
+from visual_boards import build_boards, export_boards_html
 from wechat_source import (
     TARGET_GROUP, allow_any_chat, get_authorized_chats,
     list_wechat_chats, sync_target_chat,
@@ -359,6 +360,14 @@ class Handler(BaseHTTPRequestHandler):
                     result = data_coverage(db, q.get('group', ''))
                 elif p.path == '/api/report':
                     result = period_report(db, q.get('group', ''), q.get('period', ''), q.get('anchor', ''))
+                elif p.path == '/api/boards':
+                    result = build_boards(
+                        db, q.get('group', ''),
+                        chat_type=q.get('chat_type', ''),
+                        start=q.get('start', ''), end=q.get('end', ''),
+                        top_n=int(q.get('top_n', '20')),
+                        anonymize=q.get('anonymize', '') in ('1', 'true', 'yes'),
+                    )
                 else:
                     return self.respond({'error': '接口不存在'}, 404)
                 return self.respond(result)
@@ -388,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
             '/api/import', '/api/demo', '/api/wechat/start', '/api/wechat/save',
             '/api/wechat/chats', '/api/backup', '/api/reports/start',
             '/api/history/start', '/api/auto/config', '/api/topics',
-            '/api/ai/summarize', '/api/shutdown',
+            '/api/ai/summarize', '/api/boards/export', '/api/shutdown',
         )
         if self.path not in allowed:
             return self.respond({'error': '接口不存在'}, 404)
@@ -422,6 +431,13 @@ class Handler(BaseHTTPRequestHandler):
                     db, obj.get('group', ''), obj.get('start', ''), obj.get('end', ''),
                     focus=obj.get('focus', ''), max_messages=obj.get('max_messages', 120),
                     allow_remote=bool(obj.get('allow_remote', False)),
+                ))
+            if self.path == '/api/boards/export':
+                db = connect()
+                return self.respond(export_boards_html(
+                    db, obj.get('group', ''),
+                    chat_type=obj.get('chat_type', ''),
+                    anonymize=bool(obj.get('anonymize', False)),
                 ))
             if self.path == '/api/shutdown':
                 with HISTORY_JOBS.lock, REPORT_JOBS.lock, JOBS.lock:

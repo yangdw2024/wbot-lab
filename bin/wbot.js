@@ -10,6 +10,7 @@ const usage = `W-BOT Lab — Windows local WeChat chat analytics & MCP
 Usage:
   wbot-lab --data-dir ABSOLUTE_PATH [--python PATH] [--chat NAME]... [--group NAME] [--allow-all-chats] [--wechat-dir ABSOLUTE_PATH] [--timezone IANA_TZ] [--auto] [--browser] [--port PORT]
   wbot-lab mcp --data-dir ABSOLUTE_PATH [--python PATH] [--timezone IANA_TZ] [--wechat-dir ABSOLUTE_PATH] [--allow-all-chats] [--enable-live-sync]
+  wbot-lab boards --data-dir ABSOLUTE_PATH [--python PATH] [--chat NAME] [--out PATH] [--anonymize] [--timezone IANA_TZ]
 
 --data-dir         Required writable location for analysis DB, temporary files and reports.
 --python           Existing Python 3.10+ executable; alternatively set WBOT_PYTHON.
@@ -22,6 +23,8 @@ Usage:
 --browser          Open the local interface in an isolated browser profile.
 --port             Localhost port for the dashboard (default 8765).
 --enable-live-sync Allow MCP tools to list/sync live WeChat chats when --wechat-dir is also provided.
+--out              Output HTML file or directory for boards subcommand.
+--anonymize        Mask sender names when exporting boards HTML.
 
 Data stays local unless an MCP client or configured LLM forwards results elsewhere.
 See README.md for dependencies and limitations.
@@ -38,11 +41,11 @@ function main(argv) {
     return;
   }
   let mode = 'web';
-  if (argv[0] === 'mcp') { mode = 'mcp'; argv = argv.slice(1); }
+  if (argv[0] === 'mcp' || argv[0] === 'boards') { mode = argv[0]; argv = argv.slice(1); }
   const args = {};
   const chats = [];
-  const valueFlags = new Set(['--data-dir', '--python', '--group', '--chat', '--wechat-dir', '--port', '--timezone']);
-  const boolFlags = new Set(['--auto', '--browser', '--allow-all-chats', '--enable-live-sync']);
+  const valueFlags = new Set(['--data-dir', '--python', '--group', '--chat', '--wechat-dir', '--port', '--timezone', '--out']);
+  const boolFlags = new Set(['--auto', '--browser', '--allow-all-chats', '--enable-live-sync', '--anonymize']);
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (boolFlags.has(key)) { args[key] = true; continue; }
@@ -69,6 +72,7 @@ function main(argv) {
   if (args['--auto'] && (!chats.length || !wechat)) return fail('--auto requires --chat/--group and --wechat-dir.');
   if (args['--port'] && (!/^\d+$/.test(args['--port']) || Number(args['--port']) < 1 || Number(args['--port']) > 65535)) return fail('--port must be an integer from 1 to 65535.');
   if (mode === 'mcp' && (args['--auto'] || args['--browser'] || args['--port'])) return fail('mcp mode does not accept --auto, --browser, or --port.');
+  if (mode === 'boards' && (args['--auto'] || args['--browser'] || args['--port'])) return fail('boards mode does not accept --auto, --browser, or --port.');
 
   const runtime = path.join(path.resolve(data), 'runtime');
   const temp = path.join(runtime, 'tmp');
@@ -95,9 +99,15 @@ function main(argv) {
   if (args['--auto']) env.WBOT_AUTO_REPORTS = '1';
   if (args['--port']) env.WBOT_PORT = args['--port'];
   const python = args['--python'] || process.env.WBOT_PYTHON || 'python';
-  const script = path.join(root, mode === 'mcp' ? 'mcp_server.py' : 'local_app.py');
+  const script = path.join(root, mode === 'mcp' ? 'mcp_server.py' : (mode === 'boards' ? 'visual_boards.py' : 'local_app.py'));
   const childArgs = ['-B', '-u', script];
   if (mode === 'web' && args['--browser']) childArgs.push('--browser');
+  if (mode === 'boards') {
+    childArgs.push('--data-dir', path.resolve(data));
+    if (group) childArgs.push('--group', group);
+    if (args['--out']) childArgs.push('--out', args['--out']);
+    if (args['--anonymize']) childArgs.push('--anonymize');
+  }
   const child = spawn(python, childArgs, { stdio: 'inherit', cwd: root, env, windowsHide: true });
   child.on('error', error => { process.stderr.write('Unable to start Python: ' + error.message + '\n'); process.exitCode = 1; });
   child.on('exit', (code, signal) => { process.exitCode = code === null ? (signal ? 1 : 0) : code; });

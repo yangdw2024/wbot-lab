@@ -53,6 +53,7 @@ function view(v) {
   document.querySelectorAll('[data-view]').forEach(e => e.classList.toggle('active', e.dataset.view === v));
   const names = {
     report: '同步与周期报告',
+    boards: '榜单与可视化',
     notes: 'Bug 与备忘提取',
     wechat: '微信画面识别',
     overview: '分析总览',
@@ -63,6 +64,7 @@ function view(v) {
     import: '数据导入',
   };
   $('breadcrumb').textContent = `工作空间 / ${names[v] || v}`;
+  if (v === 'boards') loadBoards();
   if (v === 'notes') loadNotes();
   if (v === 'daily') loadDaily();
   if (v === 'member') loadMember();
@@ -122,6 +124,7 @@ async function refresh() {
     if (state.view === 'daily') loadDaily();
     if (state.view === 'member') loadMember();
     if (state.view === 'notes') loadNotes();
+    if (state.view === 'boards') loadBoards();
   } catch (e) {
     toast(e.message, true);
   }
@@ -177,6 +180,63 @@ async function loadSearch(reset = true) {
     $('searchNext').hidden = !j.has_more;
   } catch (e) {
     $('searchResults').innerHTML = empty(e.message);
+  }
+}
+
+async function loadBoards() {
+  try {
+    const b = await api('/api/boards', { group: state.group, chat_type: state.chatType, top_n: 20 });
+    const s = b.summary;
+    if (!s.total_messages) {
+      $('boardsContainer').innerHTML = empty('当前会话暂无已收录消息，请先同步或导入数据');
+      return;
+    }
+    const maxH = Math.max(...b.hourly_heatmap.map(x => x.count), 1);
+    const heatHtml = b.hourly_heatmap.map(h => {
+      const alpha = (0.08 + 0.88 * (h.count / maxH)).toFixed(2);
+      const fg = Number(alpha) > 0.55 ? '#fff' : '#0f172a';
+      return `<div class="heat-cell" style="background:rgba(51,92,239,${alpha});color:${fg}"><b>${esc(h.hour)}</b><small>${num(h.count)}</small></div>`;
+    }).join('');
+    const renderBoardRows = (items, getLabel, getVal, getMeta) => items.length
+      ? items.map((x, i) => `<div class="rankmini"><span class="miniindex">${String(i + 1).padStart(2, '0')}</span><span class="mininame">${esc(getLabel(x))}</span><div class="minibar"><b style="width:${100 * getVal(x) / Math.max(getVal(items[0]), 1)}%"></b></div><span class="minicount">${num(getVal(x))}${getMeta ? ' · ' + esc(getMeta(x)) : ''}</span></div>`).join('')
+      : empty('暂无命中');
+    $('boardsContainer').innerHTML = `
+      <div class="cardrow">
+        <div class="smcard"><label>总消息 / 纯文字占比</label><strong>${num(s.total_messages)} (${s.text_ratio_pct}%)</strong></div>
+        <div class="smcard"><label>参与成员 / 活跃天</label><strong>${num(s.unique_members)} / ${num(s.active_days)}天</strong></div>
+        <div class="smcard"><label>峰值日 / 峰值时段</label><strong>${s.peak_day ? esc(s.peak_day.day) : '—'} · ${s.peak_hour ? esc(s.peak_hour.hour) + ':00' : '—'}</strong></div>
+      </div>
+      <div class="twocol">
+        <article class="panel"><div class="panelhead"><h3>24 小时热力榜</h3><span>${esc(b.timezone)}</span></div><div class="heat-grid">${heatHtml}</div></article>
+        <article class="panel"><div class="panelhead"><h3>星期活跃分布</h3><span>周一至周日</span></div><div class="bars">${b.weekday_board.map(w => `<div class="barcol"><span class="barval">${num(w.count)}</span><div class="bar" style="height:${Math.max(4, w.count / Math.max(...b.weekday_board.map(x => x.count), 1) * 143)}px"></div><span class="barlabel">${esc(w.weekday)}</span></div>`).join('')}</div></article>
+      </div>
+      <div class="twocol">
+        <article class="panel"><div class="panelhead"><h3>成员发言活跃榜</h3><span>TOP 15</span></div>${renderBoardRows(b.member_board.slice(0, 15), x => x.name, x => x.count, x => x.share_pct + '%')}</article>
+        <article class="panel"><div class="panelhead"><h3>AI 模型与工具热度榜</h3><span>规则关键词</span></div>${renderBoardRows(b.term_board.slice(0, 15), x => x.term, x => x.count)}</article>
+      </div>
+      <div class="twocol">
+        <article class="panel"><div class="panelhead"><h3>分享域名资源榜</h3><span>TOP 15</span></div>${renderBoardRows(b.domain_board.slice(0, 15), x => x.domain, x => x.count)}</article>
+        <article class="panel"><div class="panelhead"><h3>峰值活跃日榜</h3><span>TOP 10</span></div>${renderBoardRows(b.peak_days.slice(0, 10), x => x.day, x => x.count)}</article>
+      </div>`;
+  } catch (e) {
+    $('boardsContainer').innerHTML = empty(e.message);
+  }
+}
+
+async function exportBoardsHtml() {
+  $('boardsExportBtn').disabled = true;
+  $('boardsExportStatus').textContent = '正在导出独立可视化 HTML 看板…';
+  try {
+    const res = await post('/api/boards/export', {
+      group: state.group,
+      chat_type: state.chatType,
+      anonymize: $('boardsAnonymize').checked,
+    });
+    $('boardsExportStatus').innerHTML = `<div class="notice">已导出 ${num(res.total_messages)} 条消息的多维榜单 HTML：<code>${esc(res.path)}</code></div>`;
+  } catch (e) {
+    $('boardsExportStatus').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+  } finally {
+    $('boardsExportBtn').disabled = false;
   }
 }
 
@@ -552,6 +612,8 @@ $('searchTerm').addEventListener('keydown', e => { if (e.key === 'Enter') loadSe
 $('searchPrev').addEventListener('click', () => { state.searchOffset = Math.max(0, state.searchOffset - state.searchLimit); loadSearch(false); });
 $('searchNext').addEventListener('click', () => { state.searchOffset += state.searchLimit; loadSearch(false); });
 $('notesRefresh').addEventListener('click', loadNotes);
+$('boardsRefresh').addEventListener('click', loadBoards);
+$('boardsExportBtn').addEventListener('click', exportBoardsHtml);
 $('notesCategory').addEventListener('change', loadNotes);
 $('notesKeyword').addEventListener('keydown', e => { if (e.key === 'Enter') loadNotes(); });
 $('exportJson').addEventListener('click', exportData);

@@ -575,7 +575,7 @@ class HttpWorkflowTests(unittest.TestCase):
 class McpProcessTests(unittest.TestCase):
     def test_invalid_frame_then_utf8_tools_list(self):
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
-            for name in ('core.py', 'reports.py', 'mcp_server.py'):
+            for name in ('core.py', 'reports.py', 'visual_boards.py', 'mcp_server.py'):
                 shutil.copy2(ROOT / name, Path(tmp) / name)
             env = os.environ.copy()
             env.pop('PYTHONIOENCODING', None)
@@ -588,13 +588,13 @@ class McpProcessTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors='replace'))
             responses = [json.loads(line) for line in proc.stdout.decode('utf-8').splitlines()]
             self.assertEqual(responses[0]['error']['code'], -32700)
-            self.assertEqual(len(responses[2]['result']['tools']), 11)
+            self.assertEqual(len(responses[2]['result']['tools']), 12)
 
     def test_real_mcp_sdk_period_report(self):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
-            for name in ('core.py', 'reports.py', 'mcp_server.py'):
+            for name in ('core.py', 'reports.py', 'visual_boards.py', 'mcp_server.py'):
                 shutil.copy2(ROOT / name, Path(tmp) / name)
             async def run_client():
                 params=StdioServerParameters(command=sys.executable,args=['-B',str(Path(tmp)/'mcp_server.py')],
@@ -604,7 +604,7 @@ class McpProcessTests(unittest.TestCase):
                     async with ClientSession(reader,writer,read_timeout_seconds=15) as session:
                         await session.initialize()
                         listing=await session.list_tools()
-                        self.assertEqual(len(listing.tools),11)
+                        self.assertEqual(len(listing.tools),12)
                         response=await session.call_tool('get_period_report',{'group':'测试群','period':'year','anchor':'2026-11-20'})
                         self.assertFalse(response.is_error)
                         result=json.loads(response.content[0].text)

@@ -13,6 +13,7 @@
   "files": [
     "bin",
     "scripts/generate_mock_data.py",
+    "docs/WORKFLOW_GUIDE.md",
     "*.py",
     "*.js",
     "*.html",

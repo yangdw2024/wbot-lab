@@ -8,6 +8,7 @@ from core import (
     groups, member_profile, search, stats,
 )
 from reports import data_coverage, messages_by_range, period_report
+from visual_boards import build_boards
 
 BASE_TOOLS = [
     {
@@ -143,6 +144,21 @@ BASE_TOOLS = [
             'required': ['message_id'],
         },
     },
+    {
+        'name': 'get_visual_boards',
+        'description': '生成指定会话的多维榜单数据：成员发言榜、24小时热力分布、AI模型/工具热度榜、分享域名资源榜与峰值日排行',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string', 'description': '会话名称（不填为全部）'},
+                'chat_type': {'type': 'string', 'enum': ['group', 'private', 'self', 'service', 'imported']},
+                'start': {'type': 'string'},
+                'end': {'type': 'string'},
+                'top_n': {'type': 'integer', 'minimum': 5, 'maximum': 100},
+                'anonymize': {'type': 'boolean'},
+            },
+        },
+    },
 ]
 
 LIVE_SYNC_TOOLS = [
@@ -233,6 +249,14 @@ def run_tool(name, args):
             return get_chat_context(
                 db, args.get('message_id'),
                 before=args.get('before', 5), after=args.get('after', 5),
+            )
+        if name == 'get_visual_boards':
+            return build_boards(
+                db, args.get('group', ''),
+                chat_type=args.get('chat_type', ''),
+                start=args.get('start', ''), end=args.get('end', ''),
+                top_n=args.get('top_n', 20),
+                anonymize=bool(args.get('anonymize', False)),
             )
         raise ValueError('未知工具 ' + str(name))
     finally:
