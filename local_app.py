@@ -16,12 +16,17 @@ from ai_summary import llm_config, summarize_range
 from auto_reports import AutoReports
 from core import (
     backup_database, connect, daily_report, export_messages, extract_action_items,
-    get_chat_context, get_report_timezone, groups, import_data, load_topics,
-    member_profile, save_custom_topics, save_screen_capture, screen_search,
-    screen_summary, search, stats,
+    get_chat_context, get_report_timezone, groups, import_data, list_alerts,
+    load_topics, mark_alerts_read, member_profile, save_custom_topics,
+    save_screen_capture, screen_search, screen_summary, search, stats,
 )
+from monitor import IntelligenceMonitor
 from report_export import export_all_reports
 from reports import data_coverage, period_report
+from sources import (
+    add_source, load_alert_rules, load_sources, remove_source,
+    save_alert_rules, update_source_status,
+)
 from visual_boards import build_boards, export_boards_html
 from wechat_source import (
     TARGET_GROUP, allow_any_chat, get_authorized_chats,
@@ -200,6 +205,7 @@ class HistoryJobs:
 
 HISTORY_JOBS = HistoryJobs()
 AUTO_REPORTS = AutoReports()
+MONITOR = IntelligenceMonitor()
 
 
 def open_isolated_browser(url):
@@ -309,6 +315,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond({'error': str(exc)}, 400)
         if p.path == '/api/auto/status':
             return self.respond(AUTO_REPORTS.status())
+        if p.path == '/api/monitor/status':
+            return self.respond(MONITOR.status())
+        if p.path == '/api/sources':
+            return self.respond({'sources': load_sources()})
+        if p.path == '/api/alert-rules':
+            return self.respond({'rules': load_alert_rules()})
         if p.path == '/api/topics':
             return self.respond(load_topics())
         if p.path.startswith('/api/'):
@@ -349,6 +361,14 @@ class Handler(BaseHTTPRequestHandler):
                 elif p.path == '/api/conflicts':
                     rows = [dict(r) for r in db.execute('SELECT * FROM sync_conflicts ORDER BY id DESC LIMIT 100')]
                     result = {'conflicts': rows}
+                elif p.path == '/api/alerts':
+                    result = list_alerts(
+                        db,
+                        unread_only=q.get('unread', '') in ('1', 'true', 'yes'),
+                        group=q.get('group', ''),
+                        severity=q.get('severity', ''),
+                        limit=min(int(q.get('limit', '100')), 500),
+                    )
                 elif p.path == '/api/export':
                     result = export_messages(db, q.get('group', ''), q.get('day', ''))
                 elif p.path == '/api/wechat/summary':
@@ -397,7 +417,10 @@ class Handler(BaseHTTPRequestHandler):
             '/api/import', '/api/demo', '/api/wechat/start', '/api/wechat/save',
             '/api/wechat/chats', '/api/backup', '/api/reports/start',
             '/api/history/start', '/api/auto/config', '/api/topics',
-            '/api/ai/summarize', '/api/boards/export', '/api/shutdown',
+            '/api/ai/summarize', '/api/boards/export', '/api/monitor/config',
+            '/api/sources/add', '/api/sources/toggle', '/api/sources/remove',
+            '/api/sources/poll', '/api/alert-rules', '/api/alerts/read',
+            '/api/shutdown',
         )
         if self.path not in allowed:
             return self.respond({'error': '接口不存在'}, 404)
@@ -439,6 +462,32 @@ class Handler(BaseHTTPRequestHandler):
                     chat_type=obj.get('chat_type', ''),
                     anonymize=bool(obj.get('anonymize', False)),
                 ))
+            if self.path == '/api/monitor/config':
+                return self.respond(MONITOR.configure(
+                    enabled=obj.get('enabled'),
+                    desktop_notify=obj.get('desktop_notify'),
+                    webhook_url=obj.get('webhook_url'),
+                ))
+            if self.path == '/api/sources/add':
+                return self.respond(add_source(
+                    kind=obj.get('kind', ''),
+                    name=obj.get('name', ''),
+                    target=obj.get('target', ''),
+                    interval_sec=obj.get('interval_sec', 180),
+                    parser=obj.get('parser', 'auto'),
+                    enabled=obj.get('enabled', True),
+                ))
+            if self.path == '/api/sources/toggle':
+                return self.respond(update_source_status(obj.get('id', ''), enabled=bool(obj.get('enabled', True))))
+            if self.path == '/api/sources/remove':
+                return self.respond(remove_source(obj.get('id', '')))
+            if self.path == '/api/sources/poll':
+                return self.respond(MONITOR.poll_once(force=True, source_id=obj.get('id', '')))
+            if self.path == '/api/alert-rules':
+                return self.respond({'rules': save_alert_rules(obj.get('rules', []))})
+            if self.path == '/api/alerts/read':
+                db = connect()
+                return self.respond(mark_alerts_read(db, obj.get('ids')))
             if self.path == '/api/shutdown':
                 with HISTORY_JOBS.lock, REPORT_JOBS.lock, JOBS.lock:
                     if ((HISTORY_JOBS.job and HISTORY_JOBS.job['status'] == 'running') or
@@ -489,6 +538,7 @@ def main():
     print(f'当前报告时区：{get_report_timezone()}')
     print('请在浏览器打开上面的本机地址；按 Ctrl+C 退出。\n')
     AUTO_REPORTS.start()
+    MONITOR.start()
     if '--browser' in sys.argv:
         open_isolated_browser(f'http://{host}:{port}')
     try:
@@ -496,6 +546,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        MONITOR.stop(timeout=10)
         AUTO_REPORTS.stop(timeout=310)
         server.server_close()
 

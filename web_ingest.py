@@ -1,0 +1,272 @@
+"""Inbound-only Web/RSS/Atom/JSON feed fetcher & deduplicating ingestor."""
+from __future__ import annotations
+
+import hashlib
+import html
+import ipaddress
+import json
+import re
+import socket
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+from core import get_report_timezone
+
+
+class _TextExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self._skip = 0
+        self.title_parts: list[str] = []
+        self._in_title = False
+        self.text_parts: list[str] = []
+        self.links: list[tuple[str, str]] = []
+        self._link_href = ''
+        self._link_text: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t in ('script', 'style', 'noscript', 'svg'):
+            self._skip += 1
+        elif t == 'title':
+            self._in_title = True
+        elif t == 'a':
+            attr_map = dict(attrs)
+            href = (attr_map.get('href') or '').strip()
+            if href.startswith(('http://', 'https://')):
+                self._link_href = href
+                self._link_text = []
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t in ('script', 'style', 'noscript', 'svg') and self._skip > 0:
+            self._skip -= 1
+        elif t == 'title':
+            self._in_title = False
+        elif t == 'a' and self._link_href:
+            label = ' '.join(''.join(self._link_text).split())[:100]
+            if label:
+                self.links.append((label, self._link_href))
+            self._link_href = ''
+            self._link_text = []
+
+    def handle_data(self, data):
+        if self._skip > 0:
+            return
+        if self._in_title:
+            self.title_parts.append(data)
+        if self._link_href:
+            self._link_text.append(data)
+        clean = ' '.join(data.split())
+        if clean:
+            self.text_parts.append(clean)
+
+
+_FAKE_IP_V4 = ipaddress.ip_network('198.18.0.0/15')
+_FAKE_IP_V6 = ipaddress.ip_network('2001:2::/48')
+
+
+def _check_safe_remote_url(url: str, *, allow_local: bool = False) -> None:
+    parsed = urlparse(url)
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        raise ValueError('仅支持 http/https 网址')
+    if allow_local:
+        return
+    host = parsed.hostname.lower()
+    if host in ('localhost', '127.0.0.1', '::1'):
+        raise ValueError('默认禁止抓取本机回环地址，以免误访问本地服务')
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == 'https' else 80))
+    except socket.gaierror:
+        return
+    for info in infos:
+        ip_str = info[4][0].split('%')[0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+            if (ip.version == 4 and ip in _FAKE_IP_V4) or (ip.version == 6 and ip in _FAKE_IP_V6):
+                continue
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                raise ValueError(f'安全护栏已拦截内网或保留地址 ({ip_str})')
+        except ValueError as exc:
+            if '安全护栏' in str(exc):
+                raise
+
+
+def _local_ts(raw_dt: str = '') -> tuple[str, str]:
+    tz = ZoneInfo(get_report_timezone())
+    now = datetime.now(timezone.utc)
+    if raw_dt:
+        cleaned = raw_dt.strip().replace('Z', '+00:00')
+        try:
+            dt = datetime.fromisoformat(cleaned)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=tz)
+            utc_iso = dt.astimezone(timezone.utc).isoformat(timespec='seconds')
+            return dt.astimezone(tz).strftime('%Y-%m-%d %H:%M:%S'), utc_iso
+        except ValueError:
+            pass
+        for fmt in ('%a, %d %b %Y %H:%M:%S %z', '%a, %d %b %Y %H:%M:%S GMT', '%Y-%m-%d %H:%M:%S'):
+            try:
+                dt = datetime.strptime(raw_dt.strip(), fmt)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc if 'GMT' in fmt else tz)
+                utc_iso = dt.astimezone(timezone.utc).isoformat(timespec='seconds')
+                return dt.astimezone(tz).strftime('%Y-%m-%d %H:%M:%S'), utc_iso
+            except ValueError:
+                pass
+    return now.astimezone(tz).strftime('%Y-%m-%d %H:%M:%S'), now.isoformat(timespec='seconds')
+
+
+def _strip_tags(text: str) -> str:
+    no_tags = re.sub(r'<[^>]+>', ' ', html.unescape(text or ''))
+    return ' '.join(no_tags.split())
+
+
+def parse_web_payload(url: str, raw_bytes: bytes, content_type: str = '', parser: str = 'auto') -> list[dict]:
+    """Parse RSS/Atom, JSON feeds, or HTML page snapshots into normalized items."""
+    text = raw_bytes.decode('utf-8', errors='replace')
+    ctype = (content_type or '').lower()
+    mode = parser
+    if mode == 'auto':
+        stripped = text.lstrip()
+        if 'json' in ctype or stripped.startswith(('[', '{')):
+            mode = 'json'
+        elif 'xml' in ctype or 'rss' in ctype or 'atom' in ctype or stripped.startswith('<?xml') or '<rss' in stripped[:400] or '<feed' in stripped[:400]:
+            mode = 'rss'
+        else:
+            mode = 'html'
+
+    items: list[dict] = []
+    host = urlparse(url).netloc or 'web'
+
+    if mode == 'rss':
+        root = ET.fromstring(text)
+        # RSS 2.0 <item>
+        for el in root.findall('.//item')[:40]:
+            title = _strip_tags(el.findtext('title') or '')
+            link = (el.findtext('link') or '').strip()
+            desc = _strip_tags(el.findtext('description') or '')[:400]
+            pub = (el.findtext('pubDate') or '').strip()
+            guid = (el.findtext('guid') or link or title).strip()
+            author = _strip_tags(el.findtext('author') or '') or host
+            body = f'{title}\n{desc}\n{link}'.strip()
+            if body:
+                items.append({'item_id': guid, 'title': title, 'content': body, 'sender': author, 'raw_ts': pub})
+        # Atom <entry>
+        ns = {'atom': 'http://www.w3.org/2005/Atom'}
+        entries = root.findall('.//atom:entry', ns) or root.findall('.//entry')
+        for el in entries[:40]:
+            title = _strip_tags(el.findtext('atom:title', namespaces=ns) or el.findtext('title') or '')
+            link_el = el.find('atom:link', ns)
+            if link_el is None:
+                link_el = el.find('link')
+            link = (link_el.attrib.get('href', '') if link_el is not None else '').strip()
+            summary = _strip_tags(el.findtext('atom:summary', namespaces=ns) or el.findtext('summary') or el.findtext('atom:content', namespaces=ns) or el.findtext('content') or '')[:400]
+            pub = (el.findtext('atom:updated', namespaces=ns) or el.findtext('updated') or el.findtext('published') or '').strip()
+            eid = (el.findtext('atom:id', namespaces=ns) or el.findtext('id') or link or title).strip()
+            author = _strip_tags(el.findtext('atom:author/atom:name', namespaces=ns) or el.findtext('author/name') or '') or host
+            body = f'{title}\n{summary}\n{link}'.strip()
+            if body:
+                items.append({'item_id': eid, 'title': title, 'content': body, 'sender': author, 'raw_ts': pub})
+        return items
+
+    if mode == 'json':
+        loaded = json.loads(text)
+        seq = loaded if isinstance(loaded, list) else (loaded.get('items') or loaded.get('data') or loaded.get('entries') or [loaded])
+        for idx, entry in enumerate(seq[:40]):
+            if not isinstance(entry, dict):
+                continue
+            title = str(entry.get('title') or entry.get('name') or entry.get('tag_name') or '').strip()
+            body_txt = str(entry.get('body') or entry.get('summary') or entry.get('description') or entry.get('content') or '').strip()[:600]
+            link = str(entry.get('html_url') or entry.get('url') or entry.get('link') or url).strip()
+            pub = str(entry.get('published_at') or entry.get('updated_at') or entry.get('created_at') or entry.get('date') or '').strip()
+            eid = str(entry.get('id') or link or title or idx)
+            author = str((entry.get('author') or {}).get('login') if isinstance(entry.get('author'), dict) else (entry.get('author') or host))
+            body = f'{title}\n{body_txt}\n{link}'.strip()
+            if body:
+                items.append({'item_id': eid, 'title': title, 'content': body, 'sender': author, 'raw_ts': pub})
+        return items
+
+    # HTML snapshot mode: hash extracted main text + top links so unchanged pages deduplicate cleanly
+    extractor = _TextExtractor()
+    extractor.feed(text)
+    page_title = ' '.join(''.join(extractor.title_parts).split())[:120] or host
+    snippet = ' '.join(extractor.text_parts)[:1200]
+    top_links = '\n'.join(f'- {lbl}: {href}' for lbl, href in extractor.links[:8])
+    combined = f'[{page_title}]\n{snippet}' + (f'\n{top_links}' if top_links else '')
+    content_hash = hashlib.sha256(combined.encode('utf-8')).hexdigest()[:16]
+    items.append({'item_id': f'{url}#{content_hash}', 'title': page_title, 'content': combined, 'sender': host, 'raw_ts': ''})
+    return items
+
+
+def fetch_and_ingest_web_source(conn, source: dict, *, opener=None, allow_local: bool = False) -> dict:
+    """Fetch one user-configured web source and insert only unseen items."""
+    url = str(source.get('target') or '').strip()
+    source_name = str(source.get('name') or url).strip()
+    parser = str(source.get('parser') or 'auto')
+    _check_safe_remote_url(url, allow_local=allow_local)
+
+    req = urllib.request.Request(
+        url,
+        headers={'User-Agent': 'WBOT-Lab/0.3 (Local Intelligence Reader)'},
+        method='GET',
+    )
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=20) as resp:
+            ctype = resp.headers.get('Content-Type', '') if getattr(resp, 'headers', None) else ''
+            raw_bytes = resp.read(2 * 1024 * 1024)
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f'抓取网址失败 ({url})：{exc}') from exc
+
+    parsed_items = parse_web_payload(url, raw_bytes, ctype, parser=parser)
+    imported_at = datetime.now().astimezone().isoformat(timespec='seconds')
+    added = duplicates = 0
+    new_rows = []
+    with conn:
+        for item in parsed_items:
+            raw_id = json.dumps(['web_feed', url, item['item_id']], ensure_ascii=False, separators=(',', ':'))
+            source_identity = hashlib.sha256(raw_id.encode('utf-8')).hexdigest()
+            exists = conn.execute('SELECT id FROM messages WHERE source_identity=?', (source_identity,)).fetchone()
+            if exists:
+                duplicates += 1
+                continue
+            ts, utc_iso = _local_ts(item.get('raw_ts', ''))
+            digest = hashlib.sha256(('web:' + source_identity).encode('ascii')).hexdigest()
+            sender = str(item.get('sender') or source_name)[:120]
+            content = str(item.get('content') or '').strip()
+            if not content:
+                continue
+            cur = conn.execute(
+                'INSERT OR IGNORE INTO messages(digest,group_name,chat_id,chat_type,sender,ts,content,kind,imported_at,source,original_timestamp,timestamp_basis,source_identity,content_status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (
+                    digest, source_name, url, 'web_feed', sender, ts, content,
+                    'web_item', imported_at, url[:255], item.get('raw_ts') or utc_iso,
+                    'web_feed_utc', source_identity, 'provided_text',
+                ),
+            )
+            if cur.rowcount:
+                added += 1
+                new_rows.append({
+                    'id': cur.lastrowid,
+                    'group_name': source_name,
+                    'chat_type': 'web_feed',
+                    'source_identity': source_identity,
+                    'ts': ts,
+                    'sender': sender,
+                    'content': content,
+                })
+    return {
+        'source_id': source.get('id'),
+        'name': source_name,
+        'url': url,
+        'fetched': len(parsed_items),
+        'added': added,
+        'duplicates': duplicates,
+        'new_rows': new_rows,
+    }

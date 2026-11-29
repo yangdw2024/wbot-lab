@@ -20,6 +20,7 @@ Usage:
 --wechat-dir       The absolute path containing WeChat account directories.
 --timezone         IANA timezone for calendar reports (default Asia/Singapore, e.g. Asia/Shanghai or America/Phoenix).
 --auto             Enable daily updates on first run; requires --chat/--group and --wechat-dir.
+--watch            Start near-real-time intelligence monitor & alert watcher on launch.
 --browser          Open the local interface in an isolated browser profile.
 --port             Localhost port for the dashboard (default 8765).
 --enable-live-sync Allow MCP tools to list/sync live WeChat chats when --wechat-dir is also provided.
@@ -45,7 +46,7 @@ function main(argv) {
   const args = {};
   const chats = [];
   const valueFlags = new Set(['--data-dir', '--python', '--group', '--chat', '--wechat-dir', '--port', '--timezone', '--out']);
-  const boolFlags = new Set(['--auto', '--browser', '--allow-all-chats', '--enable-live-sync', '--anonymize']);
+  const boolFlags = new Set(['--auto', '--watch', '--browser', '--allow-all-chats', '--enable-live-sync', '--anonymize']);
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
     if (boolFlags.has(key)) { args[key] = true; continue; }
@@ -97,6 +98,7 @@ function main(argv) {
   if (args['--enable-live-sync']) env.WBOT_MCP_LIVE_SYNC = '1';
   if (args['--timezone']) env.WBOT_TIMEZONE = args['--timezone'];
   if (args['--auto']) env.WBOT_AUTO_REPORTS = '1';
+  if (args['--watch']) env.WBOT_MONITOR = '1';
   if (args['--port']) env.WBOT_PORT = args['--port'];
   const python = args['--python'] || process.env.WBOT_PYTHON || 'python';
   const script = path.join(root, mode === 'mcp' ? 'mcp_server.py' : (mode === 'boards' ? 'visual_boards.py' : 'local_app.py'));

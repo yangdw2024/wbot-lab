@@ -10,7 +10,7 @@ from core import get_report_timezone
 
 
 def infer_chat_type(chat_id: str, explicit_type: str | None = None) -> str:
-    if explicit_type in ('group', 'private', 'self', 'service', 'imported'):
+    if explicit_type in ('group', 'private', 'self', 'service', 'imported', 'web_feed'):
         return explicit_type
     if not isinstance(chat_id, str):
         return 'private'

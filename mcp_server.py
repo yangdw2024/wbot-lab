@@ -5,9 +5,10 @@ import sys
 
 from core import (
     connect, daily_report, extract_action_items, get_chat_context,
-    groups, member_profile, search, stats,
+    groups, list_alerts, member_profile, search, stats,
 )
 from reports import data_coverage, messages_by_range, period_report
+from sources import load_alert_rules, load_sources
 from visual_boards import build_boards
 
 BASE_TOOLS = [
@@ -151,13 +152,31 @@ BASE_TOOLS = [
             'type': 'object',
             'properties': {
                 'group': {'type': 'string', 'description': '会话名称（不填为全部）'},
-                'chat_type': {'type': 'string', 'enum': ['group', 'private', 'self', 'service', 'imported']},
+                'chat_type': {'type': 'string', 'enum': ['group', 'private', 'self', 'service', 'imported', 'web_feed']},
                 'start': {'type': 'string'},
                 'end': {'type': 'string'},
                 'top_n': {'type': 'integer', 'minimum': 5, 'maximum': 100},
                 'anonymize': {'type': 'boolean'},
             },
         },
+    },
+    {
+        'name': 'list_alerts',
+        'description': '查看实时监控规则触发的重要信息告警流（支持筛选未读、来源或严重级别）',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'unread_only': {'type': 'boolean'},
+                'group': {'type': 'string'},
+                'severity': {'type': 'string', 'enum': ['high', 'medium', 'info']},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200},
+            },
+        },
+    },
+    {
+        'name': 'list_sources',
+        'description': '列出当前配置的多源监控订阅（微信群聊/私聊与网页/RSS信息源）与告警规则',
+        'inputSchema': {'type': 'object', 'properties': {}},
     },
 ]
 
@@ -258,6 +277,16 @@ def run_tool(name, args):
                 top_n=args.get('top_n', 20),
                 anonymize=bool(args.get('anonymize', False)),
             )
+        if name == 'list_alerts':
+            return list_alerts(
+                db,
+                unread_only=bool(args.get('unread_only', False)),
+                group=args.get('group', ''),
+                severity=args.get('severity', ''),
+                limit=min(int(args.get('limit', 100)), 200),
+            )
+        if name == 'list_sources':
+            return {'sources': load_sources(), 'rules': load_alert_rules()}
         raise ValueError('未知工具 ' + str(name))
     finally:
         db.close()

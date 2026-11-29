@@ -57,8 +57,11 @@ powershell -ExecutionPolicy Bypass -File scripts\one_click_wbot.ps1 -Mode web -D
 - 微信源：先通过 `list_wechat_chats()` 列出元数据并向用户确认目标会话（支持 `@chatroom` 群聊、`wxid_*` 私聊、`filehelper` 与本人备忘对话），再执行 `sync_target_chat(chat)` 增量入库；若名称未精确命中，读取返回的近似候选并向用户核实。
 - 非微信源：调用 `core.import_data()` 导入标准 JSON/CSV/TXT。
 
-### 第 3 步：生成多维榜单与可视化 HTML 看板
-调用 `visual_boards.py`（或 `GET /api/boards` / `wbot-lab boards`）生成完整榜单与自包含 HTML 看板：
+### 第 3 步：生成多维榜单、开启实时监控与网页信息源
+- **多源监控与重要信息告警（`monitor.py` / `sources.py` / `web_ingest.py`）**：
+  - 可在 Web 看板 **「实时监控与告警」** 中同时添加多个微信会话与外部 **RSS / Atom / GitHub Releases / JSON / 网页** 信息源，并配置关键词/正则告警规则（命中后触发未读告警流、Windows 桌面弹窗、浏览器通知或可选 Webhook）。
+  - 微信监控采用数据库文件指纹快检（未变化不触发解密），网页源仅执行只读 `GET` 拉取并拦截内网 SSRF 地址。
+- **榜单与独立 HTML 看板（`visual_boards.py` / `wbot-lab boards`）**：
 - **成员发言活跃榜**（发言量、占比、活跃天数、纯文字均长）
 - **24 小时昼夜热力榜 & 星期分布图**（按配置的 IANA 时区）
 - **每日趋势柱状图 & 峰值活跃日 TOP 10**

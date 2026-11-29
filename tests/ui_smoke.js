@@ -64,6 +64,14 @@ async function fetch(url, options = {}) {
     if (options.headers['X-WBOT-Token'] !== 'session-token') throw Error('Missing session token');
     return response({ path: 'E:\\demo\\board.html', group: '合成测试群', total_messages: 5 });
   }
+  if (endpoint === '/api/alerts') return response({ unread_count: 1, alerts: [{ id: 1, rule_name: 'Bug 与报错告警', severity: 'high', group_name: '合成测试群', sender: '甲', ts: '2026-11-20 10:00:00', snippet: 'bug 演示', message_id: 1, is_read: 0 }] });
+  if (endpoint === '/api/monitor/status') return response({ enabled: false, running: false, desktop_notify: false, last_poll: null });
+  if (endpoint === '/api/sources') return response({ sources: [{ id: 'web_1', kind: 'web', name: 'Demo RSS', target: 'https://example.com/rss.xml', interval_sec: 180, enabled: true }] });
+  if (endpoint === '/api/alert-rules') return response({ rules: [{ id: 'rule_1', name: 'Bug 与报错告警', severity: 'high', keywords: ['bug'], regex: '' }] });
+  if (endpoint === '/api/monitor/config') return response({ enabled: true, running: false, desktop_notify: false });
+  if (endpoint === '/api/sources/add') return response({ id: 'web_2', kind: 'web' });
+  if (endpoint === '/api/sources/poll') return response({ added: 1, alerts: 1, errors: [] });
+  if (endpoint === '/api/alerts/read') return response({ updated: 1, unread_count: 0 });
   if (endpoint === '/api/history/start') {
     if (options.headers['X-WBOT-Token'] !== 'session-token') throw Error('Missing session token');
     return response({ id: 'synthetic-history', status: 'running' });
@@ -103,6 +111,9 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   if (!elements.boardsContainer.innerHTML.includes('github.com')) throw Error('Visual boards did not render');
   await elements.boardsExportBtn.fire('click');
   if (!elements.boardsExportStatus.innerHTML.includes('board.html')) throw Error('Visual boards export did not render');
+  await elements.monitorToggleBtn.fire('click');
+  if (!elements.sourcesList.innerHTML.includes('Demo RSS')) throw Error('Monitor sources did not render');
+  if (!elements.alertsList.innerHTML.includes('bug 演示')) throw Error('Monitor alerts did not render');
   await elements.reportGenerate.fire('click');
   if (!elements.periodReport.innerHTML.includes('测试汇总')) throw Error('Period report did not render');
   await elements.autoToggle.fire('click');

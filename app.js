@@ -17,7 +17,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = x => (x ?? 0).toLocaleString('zh-CN');
 const qs = o => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString();
-const typeLabel = t => ({ group: '群聊', private: '私聊', self: '本人备忘', service: '助手/服务', imported: '导入' }[t] || t || '群聊');
+const typeLabel = t => ({ group: '群聊', private: '私聊', self: '本人备忘', service: '助手/服务', imported: '导入', web_feed: '网页/RSS' }[t] || t || '群聊');
 
 async function api(endpoint, query) {
   const r = await fetch(endpoint + (query ? '?' + qs(query) : ''), { cache: 'no-store' });
@@ -53,6 +53,7 @@ function view(v) {
   document.querySelectorAll('[data-view]').forEach(e => e.classList.toggle('active', e.dataset.view === v));
   const names = {
     report: '同步与周期报告',
+    monitor: '实时监控与告警',
     boards: '榜单与可视化',
     notes: 'Bug 与备忘提取',
     wechat: '微信画面识别',
@@ -64,6 +65,7 @@ function view(v) {
     import: '数据导入',
   };
   $('breadcrumb').textContent = `工作空间 / ${names[v] || v}`;
+  if (v === 'monitor') loadMonitorView();
   if (v === 'boards') loadBoards();
   if (v === 'notes') loadNotes();
   if (v === 'daily') loadDaily();
@@ -181,6 +183,66 @@ async function loadSearch(reset = true) {
   } catch (e) {
     $('searchResults').innerHTML = empty(e.message);
   }
+}
+
+async function loadMonitorView() {
+  try {
+    const [m, srcRes, ruleRes, alertRes] = await Promise.all([
+      api('/api/monitor/status'),
+      api('/api/sources'),
+      api('/api/alert-rules'),
+      api('/api/alerts', { unread: $('alertsUnreadOnly').checked ? '1' : '', limit: 60 }),
+    ]);
+    state.monitorEnabled = !!m.enabled;
+    $('monitorToggleBtn').textContent = m.enabled ? '暂停实时监控' : '开启实时监控';
+    $('monitorStatusBadge').textContent = m.running ? '巡检中…' : (m.enabled ? '监控运行中' : '未开启');
+    $('monitorDesktopNotify').checked = !!m.desktop_notify;
+    $('monitorStatusText').textContent = (m.enabled ? '实时监控已开启。' : '实时监控当前未开启。')
+      + (m.last_poll ? ` 上次巡检：${m.last_poll}，新增告警 ${m.last_alerts_count || 0} 条。` : '')
+      + (m.last_error ? ` 最近错误：${m.last_error}` : '');
+    renderAlertBadge(alertRes.unread_count || 0);
+    const sources = srcRes.sources || [];
+    $('sourcesList').innerHTML = sources.length
+      ? sources.map(s => `<div class="resultrow"><div class="resultmeta"><span><span class="chip">${esc(s.kind === 'web' ? '网页/RSS' : '微信')}</span> <b>${esc(s.name)}</b> · 每 ${num(s.interval_sec || 180)}s</span><div class="control-btns"><button class="plainlink" data-src-poll="${esc(s.id)}">立即抓取</button><button class="plainlink" data-src-toggle="${esc(s.id)}" data-src-enabled="${s.enabled ? '1' : '0'}">${s.enabled ? '停用' : '启用'}</button><button class="plainlink" data-src-del="${esc(s.id)}">移除</button></div></div><div class="muted">${esc(s.target)}${s.last_sync ? ' · 上次同步: ' + esc(s.last_sync) : ''}${s.last_error ? ' · 错误: ' + esc(s.last_error) : ''}</div></div>`).join('')
+      : empty('暂未配置信息源，请在上方添加微信会话或网页/RSS 网址');
+    const rules = ruleRes.rules || [];
+    state.alertRules = rules;
+    $('alertRulesList').innerHTML = rules.length
+      ? rules.map(r => `<div class="resultrow"><div class="resultmeta"><span><span class="chip">${esc((r.severity || 'info').toUpperCase())}</span> <b>${esc(r.name)}</b></span><button class="plainlink" data-rule-del="${esc(r.id)}">删除</button></div><div class="muted">关键词：${esc((r.keywords || []).join('、') || '无')}${r.regex ? ' · 正则：' + esc(r.regex) : ''}</div></div>`).join('')
+      : empty('暂无告警规则');
+    const alerts = alertRes.alerts || [];
+    $('alertsList').innerHTML = alerts.length
+      ? alerts.map(a => `<div class="resultrow${a.is_read ? '' : ' ctx-target'}"><div class="resultmeta"><span><span class="chip">${esc((a.severity || 'info').toUpperCase())}</span> <b>${esc(a.rule_name)}</b> · ${esc(a.group_name)} · ${esc(a.sender)} · ${esc(a.ts)}</span><div class="control-btns">${a.message_id ? `<button class="plainlink" data-ctx-id="${a.message_id}">上下文 ↗</button>` : ''}${a.is_read ? '' : `<button class="plainlink" data-alert-read="${a.id}">标为已读</button>`}</div></div><div class="resultbody">${esc(a.snippet)}</div></div>`).join('')
+      : empty('暂无命中重要信息告警');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function renderAlertBadge(count) {
+  const badge = $('alertBadge');
+  if (!badge) return;
+  badge.textContent = count > 99 ? '99+' : String(count);
+  badge.hidden = !count;
+}
+
+async function pollAlertsBadge() {
+  try {
+    const res = await api('/api/alerts', { unread: '1', limit: 5 });
+    const count = res.unread_count || 0;
+    const prev = state.lastUnreadAlerts ?? count;
+    renderAlertBadge(count);
+    if (count > prev && res.alerts && res.alerts.length) {
+      const top = res.alerts[0];
+      toast(`新重要信息 [${top.rule_name}] ${top.group_name}: ${top.snippet.slice(0, 60)}`);
+      if ($('monitorBrowserNotify')?.checked && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(`W-BOT 告警: ${top.rule_name}`, { body: `${top.group_name} · ${top.sender}: ${top.snippet.slice(0, 120)}` });
+      }
+      if (state.view === 'monitor') loadMonitorView();
+    }
+    state.lastUnreadAlerts = count;
+  } catch (_) {}
+  setTimeout(pollAlertsBadge, 15000);
 }
 
 async function loadBoards() {
@@ -614,6 +676,120 @@ $('searchNext').addEventListener('click', () => { state.searchOffset += state.se
 $('notesRefresh').addEventListener('click', loadNotes);
 $('boardsRefresh').addEventListener('click', loadBoards);
 $('boardsExportBtn').addEventListener('click', exportBoardsHtml);
+$('monitorToggleBtn').addEventListener('click', async () => {
+  try {
+    const res = await post('/api/monitor/config', { enabled: !state.monitorEnabled });
+    toast(res.enabled ? '实时监控已开启' : '实时监控已暂停');
+    await loadMonitorView();
+  } catch (e) { toast(e.message, true); }
+});
+$('monitorPollNow').addEventListener('click', async () => {
+  $('monitorPollNow').disabled = true;
+  try {
+    const res = await post('/api/sources/poll', {});
+    toast(`巡检完成：新增 ${num(res.added)} 条，触发告警 ${num(res.alerts)} 条${res.errors?.length ? '；部分源失败' : ''}`);
+    await refresh();
+    await loadMonitorView();
+  } catch (e) { toast(e.message, true); }
+  finally { $('monitorPollNow').disabled = false; }
+});
+$('monitorSaveOpts').addEventListener('click', async () => {
+  try {
+    if ($('monitorBrowserNotify').checked && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      await Notification.requestPermission();
+    }
+    await post('/api/monitor/config', {
+      desktop_notify: $('monitorDesktopNotify').checked,
+      webhook_url: $('monitorWebhookUrl').value.trim(),
+    });
+    toast('通知设置已保存');
+    await loadMonitorView();
+  } catch (e) { toast(e.message, true); }
+});
+$('sourceAddBtn').addEventListener('click', async () => {
+  try {
+    await post('/api/sources/add', {
+      kind: $('sourceKind').value,
+      name: $('sourceName').value.trim(),
+      target: $('sourceTarget').value.trim(),
+      parser: $('sourceParser').value,
+      interval_sec: Number($('sourceInterval').value || 180),
+    });
+    $('sourceName').value = '';
+    $('sourceTarget').value = '';
+    toast('信息源已添加');
+    await loadMonitorView();
+  } catch (e) { toast(e.message, true); }
+});
+$('sourcesList').addEventListener('click', async e => {
+  const pollBtn = e.target.closest('[data-src-poll]');
+  if (pollBtn) {
+    pollBtn.disabled = true;
+    try {
+      const r = await post('/api/sources/poll', { id: pollBtn.dataset.srcPoll });
+      toast(`抓取完成：新增 ${num(r.added)} 条，触发告警 ${num(r.alerts)} 条`);
+      await refresh();
+      await loadMonitorView();
+    } catch (err) { toast(err.message, true); }
+    finally { pollBtn.disabled = false; }
+    return;
+  }
+  const togBtn = e.target.closest('[data-src-toggle]');
+  if (togBtn) {
+    try {
+      await post('/api/sources/toggle', { id: togBtn.dataset.srcToggle, enabled: togBtn.dataset.srcEnabled !== '1' });
+      await loadMonitorView();
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  const delBtn = e.target.closest('[data-src-del]');
+  if (delBtn) {
+    try {
+      await post('/api/sources/remove', { id: delBtn.dataset.srcDel });
+      await loadMonitorView();
+    } catch (err) { toast(err.message, true); }
+  }
+});
+$('ruleAddBtn').addEventListener('click', async () => {
+  try {
+    const name = $('ruleNameInput').value.trim();
+    const keywords = $('ruleKeywordsInput').value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+    const severity = $('ruleSeverityInput').value;
+    const next = [...(state.alertRules || []), { name, keywords, severity, enabled: true, regex: '' }];
+    await post('/api/alert-rules', { rules: next });
+    $('ruleNameInput').value = '';
+    $('ruleKeywordsInput').value = '';
+    toast('告警规则已保存');
+    await loadMonitorView();
+  } catch (e) { toast(e.message, true); }
+});
+$('alertRulesList').addEventListener('click', async e => {
+  const delBtn = e.target.closest('[data-rule-del]');
+  if (!delBtn) return;
+  try {
+    const next = (state.alertRules || []).filter(r => r.id !== delBtn.dataset.ruleDel);
+    await post('/api/alert-rules', { rules: next });
+    await loadMonitorView();
+  } catch (err) { toast(err.message, true); }
+});
+$('alertsUnreadOnly').addEventListener('change', loadMonitorView);
+$('alertsMarkRead').addEventListener('click', async () => {
+  try {
+    await post('/api/alerts/read', {});
+    await loadMonitorView();
+  } catch (e) { toast(e.message, true); }
+});
+$('alertsList').addEventListener('click', async e => {
+  const ctxBtn = e.target.closest('[data-ctx-id]');
+  if (ctxBtn) { openContext(ctxBtn.dataset.ctxId); return; }
+  const readBtn = e.target.closest('[data-alert-read]');
+  if (readBtn) {
+    try {
+      await post('/api/alerts/read', { ids: [Number(readBtn.dataset.alertRead)] });
+      await loadMonitorView();
+    } catch (err) { toast(err.message, true); }
+  }
+});
 $('notesCategory').addEventListener('change', loadNotes);
 $('notesKeyword').addEventListener('keydown', e => { if (e.key === 'Enter') loadNotes(); });
 $('exportJson').addEventListener('click', exportData);
@@ -696,6 +872,7 @@ async function init() {
     await loadWechatSummary();
     if ($('reportGroup').value) await loadPeriodReport();
     await loadAutoStatus();
+    await pollAlertsBadge();
   } catch (e) {
     toast('初始化失败：' + e.message, true);
   }

@@ -63,6 +63,15 @@ def _source_state(databases):
     return state
 
 
+def wechat_db_fingerprint(source_root, account_filter=None):
+    """Lightweight stat-only fingerprint of contact/message DBs and WALs."""
+    account, contact, shards = discover_account(source_root, account_filter=account_filter)
+    parts = []
+    for path in [contact] + shards:
+        parts.append((str(path), _stat(path), _stat(Path(str(path) + '-wal'))))
+    return account.name, parts
+
+
 def snapshot_account(source_root, session_dir, attempts=3, account_filter=None):
     """Copy only contact + message shards; refuse unstable or unverifiable WALs."""
     account, contact, shards = discover_account(source_root, account_filter=account_filter)

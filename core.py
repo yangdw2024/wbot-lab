@@ -223,6 +223,22 @@ def connect(db_path=DB_PATH):
       new_kind TEXT,
       reason TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS alerts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL,
+      rule_name TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'info',
+      group_name TEXT NOT NULL,
+      chat_type TEXT NOT NULL DEFAULT 'group',
+      message_id INTEGER,
+      source_identity TEXT,
+      ts TEXT NOT NULL,
+      sender TEXT NOT NULL,
+      snippet TEXT NOT NULL,
+      matched_terms TEXT NOT NULL DEFAULT '[]',
+      is_read INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_alerts_read_id ON alerts(is_read, id DESC);
     ''')
     columns = {row[1] for row in conn.execute('PRAGMA table_info(messages)')}
     for name, definition in [
@@ -343,7 +359,7 @@ def parse_records(filename, data):
             group = pick(row, ['group', 'group_name', 'chat', 'chat_name', 'room', '群聊', '群名', '会话']) or '默认群聊'
             chat_id = pick(row, ['chat_id']) or None
             chat_type = pick(row, ['chat_type']) or ('private' if chat_id and not chat_id.endswith('@chatroom') else 'group')
-            if chat_type not in ('group', 'private', 'self', 'service', 'imported'):
+            if chat_type not in ('group', 'private', 'self', 'service', 'imported', 'web_feed'):
                 chat_type = 'group'
             kind = pick(row, ['kind', 'type', '消息类型']) or 'text'
             content_status = row.get('content_status', 'provided_text')
@@ -718,6 +734,38 @@ def screen_search(conn, group, keyword='', offset=0, limit=100):
         'SELECT l.id,l.capture_id,l.line_number,l.content,c.captured_at' + base +
         ' ORDER BY l.id DESC LIMIT ? OFFSET ?', values + [limit, offset])]
     return {'lines': rows, 'total': total, 'offset': offset, 'limit': limit}
+
+
+def list_alerts(conn, *, unread_only: bool = False, group: str = '', severity: str = '', limit: int = 100) -> dict:
+    limit = min(max(int(limit), 1), 500)
+    cond = []
+    values = []
+    if unread_only:
+        cond.append('is_read=0')
+    if group:
+        cond.append('group_name=?')
+        values.append(group)
+    if severity:
+        cond.append('severity=?')
+        values.append(severity)
+    where = 'WHERE ' + ' AND '.join(cond) if cond else ''
+    rows = [dict(r) for r in conn.execute(
+        f'SELECT * FROM alerts {where} ORDER BY id DESC LIMIT ?', values + [limit]
+    )]
+    unread_total = conn.execute('SELECT COUNT(*) FROM alerts WHERE is_read=0').fetchone()[0]
+    return {'alerts': rows, 'unread_count': unread_total}
+
+
+def mark_alerts_read(conn, alert_ids: list[int] | None = None) -> dict:
+    with conn:
+        if alert_ids:
+            clean = [int(x) for x in alert_ids]
+            placeholders = ','.join('?' for _ in clean)
+            cur = conn.execute(f'UPDATE alerts SET is_read=1 WHERE id IN ({placeholders})', clean)
+        else:
+            cur = conn.execute('UPDATE alerts SET is_read=1 WHERE is_read=0')
+    unread_total = conn.execute('SELECT COUNT(*) FROM alerts WHERE is_read=0').fetchone()[0]
+    return {'updated': cur.rowcount, 'unread_count': unread_total}
 
 
 def backup_database(conn, destination=None):

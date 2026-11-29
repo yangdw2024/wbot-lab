@@ -1,8 +1,10 @@
 import json, tempfile, unittest
 from pathlib import Path
-from core import connect, import_data, groups, stats, daily_report, member_profile, search, parse_records, extract_action_items, get_chat_context
+from core import connect, import_data, groups, stats, daily_report, member_profile, search, parse_records, extract_action_items, get_chat_context, list_alerts, mark_alerts_read
 from mcp_server import handle
 from visual_boards import build_boards, render_boards_html
+from web_ingest import fetch_and_ingest_web_source, parse_web_payload
+from monitor import evaluate_alerts
 
 
 class WbotTests(unittest.TestCase):
@@ -59,7 +61,40 @@ class WbotTests(unittest.TestCase):
         info = handle({'method': 'initialize'})
         self.assertIn('serverInfo', info)
         tools = handle({'method': 'tools/list'})
-        self.assertEqual(len(tools['tools']), 12)
+        self.assertEqual(len(tools['tools']), 14)
+
+    def test_web_feed_ingest_and_alert_rules(self):
+        atom_xml = '''<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>Demo Releases</title>
+          <entry>
+            <id>tag:demo,2026:v0.9.0</id>
+            <title>Release v0.9.0 fixes bug</title>
+            <updated>2026-11-28T10:00:00Z</updated>
+            <link href="https://example.com/releases/v0.9.0"/>
+            <summary>Critical bug fix and API quota reset notice.</summary>
+          </entry>
+        </feed>'''.encode('utf-8')
+
+        class FakeResp:
+            headers = {'Content-Type': 'application/atom+xml'}
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def read(self, n=-1): return atom_xml
+
+        src = {'id': 'web_1', 'name': 'Demo Feed', 'target': 'https://example.com/releases.atom', 'parser': 'auto'}
+        res1 = fetch_and_ingest_web_source(self.db, src, opener=lambda req, timeout=20: FakeResp(), allow_local=True)
+        self.assertEqual((res1['added'], res1['duplicates']), (1, 0))
+        res2 = fetch_and_ingest_web_source(self.db, src, opener=lambda req, timeout=20: FakeResp(), allow_local=True)
+        self.assertEqual((res2['added'], res2['duplicates']), (0, 1))
+        alerts = evaluate_alerts(self.db, res1['new_rows'])
+        self.assertGreaterEqual(len(alerts), 2)
+        listed = list_alerts(self.db, unread_only=True)
+        self.assertEqual(listed['unread_count'], len(alerts))
+        mark_alerts_read(self.db)
+        self.assertEqual(list_alerts(self.db, unread_only=True)['unread_count'], 0)
+        with self.assertRaises(ValueError):
+            fetch_and_ingest_web_source(self.db, {'target': 'http://127.0.0.1:8765/api/session'})
 
     def test_visual_boards_and_anonymize(self):
         data = json.dumps([
