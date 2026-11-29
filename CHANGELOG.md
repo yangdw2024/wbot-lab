@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0
+
+- **Open-Core Pluggable Architecture (`plugins.py`)**: Cleanly separate 7 official fully-compliant core connectors (standard files, multi-platform official export adapters, Web/RSS/Atom feeds, multi-platform Webhooks, GitHub Issues export, MCP server, hybrid semantic engine) from the opt-in local WeChat community connector (`wechat_local_community`), plus optional user plugins under `DATA_ROOT/plugins/*.py`.
+- **Hybrid Semantic Search (`semantic_search.py`)**: Add SQLite `message_embeddings` vector storage, zero-network local 256-dim bilingual semantic hashing with NumPy matrix acceleration, optional OpenAI/Ollama `/embeddings` API support, and Reciprocal Rank Fusion (RRF) with CJK FTS5 powering both `/api/search/hybrid` and `Ask Hub`.
+- **Unified Persistent Background Task Queue, Live SSE & Workflow Automation (`task_queue.py`, `monitor.py`)**: Add SQLite `background_jobs` table, `/api/events` Server-Sent Events live stream, scheduled daily briefing auto-push to Feishu/DingTalk/WeCom/Discord/generic Webhooks, and one-click Bug/TODO action-item export to GitHub Issue Markdown templates (or direct creation via `WBOT_GITHUB_TOKEN`).
+- **Industrial Operations & Supportability (`ops.py`)**: Add structured JSONL rotating logs (`runtime/logs/wbot.jsonl`) with automatic secret scrubbing, PII-redacted diagnostic bundle export (`wbot-hub diagnostics` -> `.zip` scrubbing `wxid_*`, `@chatroom`, API keys, LAN IPs & OS usernames), automated SQLite backup rotation (`keep=7`), and online DB integrity + FTS5 recovery.
+- **Commercial-Grade Dashboard UX & 25-Tool MCP Server (`index.html`, `app.js`, `mcp_server.py`)**: Add First-Run Onboarding Setup Wizard, Hybrid Semantic Search toggle, dedicated **Task Queue & Industrial Ops** view, GitHub Issue template modal on action items, and expand MCP to **25 base tools** (+2 opt-in live sync tools).
+- **One-Click Windows Desktop Packaging & CI/CD Release (`desktop_launcher.py`, `scripts/build_windows.py`, `.github/workflows/release.yml`)**: Build standalone portable `W-BOT-Hub.exe` (~32 MB zip, zero Python/Node install required) supporting `--mode web|tray|mcp|doctor|diagnostics|worker` with SHA-256 release manifests.
+
 ## 0.5.0
 
 - **FTS5 Self-Healing & Media Search**: Auto-backfill legacy NULL `fts_tokens` before trigger activation to prevent SQLite FTS5 update errors, index `media_text` alongside message content, and avoid full-corpus BM25 ranking overhead on large result sets.

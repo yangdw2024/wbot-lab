@@ -15,11 +15,12 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-from core import DATA_ROOT, connect
+from core import DATA_ROOT, connect, get_report_timezone
 from sources import load_alert_rules, load_sources, update_source_status
 from web_ingest import fetch_and_ingest_web_source
 from wechat_snapshot import wechat_db_fingerprint
 from wechat_source import sync_batch_chats, sync_target_chat
+from zoneinfo import ZoneInfo
 
 
 def monitor_config_path() -> Path:
@@ -247,6 +248,9 @@ class IntelligenceMonitor:
             'enabled': os.environ.get('WBOT_MONITOR') == '1',
             'desktop_notify': False,
             'webhook_url': '',
+            'briefing_push_enabled': False,
+            'briefing_push_time': '08:30',
+            'last_briefing_push_day': None,
             'last_poll': None,
             'last_alerts_count': 0,
             'last_error': None,
@@ -255,7 +259,7 @@ class IntelligenceMonitor:
             try:
                 loaded = json.loads(self.config_path.read_text(encoding='utf-8'))
                 if isinstance(loaded, dict):
-                    for key in ('enabled', 'desktop_notify', 'webhook_url'):
+                    for key in ('enabled', 'desktop_notify', 'webhook_url', 'briefing_push_enabled', 'briefing_push_time', 'last_briefing_push_day'):
                         if key in loaded:
                             self.state[key] = loaded[key]
             except (OSError, json.JSONDecodeError):
@@ -271,7 +275,8 @@ class IntelligenceMonitor:
                 'wechat_configured': bool(os.environ.get('WBOT_WECHAT_DIR', '').strip()),
             }
 
-    def configure(self, *, enabled=None, desktop_notify=None, webhook_url=None) -> dict:
+    def configure(self, *, enabled=None, desktop_notify=None, webhook_url=None,
+                  briefing_push_enabled=None, briefing_push_time=None) -> dict:
         with self.lock:
             if enabled is not None:
                 self.state['enabled'] = bool(enabled)
@@ -284,17 +289,67 @@ class IntelligenceMonitor:
                     if parsed.scheme not in ('http', 'https') or not parsed.netloc:
                         raise ValueError('Webhook 地址必须以 http:// 或 https:// 开头')
                 self.state['webhook_url'] = url
+            if briefing_push_enabled is not None:
+                self.state['briefing_push_enabled'] = bool(briefing_push_enabled)
+            if briefing_push_time is not None:
+                t_str = str(briefing_push_time).strip()
+                if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', t_str):
+                    raise ValueError('简报推送时间必须为 HH:MM（24小时制，如 08:30）')
+                self.state['briefing_push_time'] = t_str
             _save_json(self.config_path, {
                 'enabled': self.state['enabled'],
                 'desktop_notify': self.state['desktop_notify'],
                 'webhook_url': self.state['webhook_url'],
+                'briefing_push_enabled': self.state['briefing_push_enabled'],
+                'briefing_push_time': self.state['briefing_push_time'],
+                'last_briefing_push_day': self.state['last_briefing_push_day'],
             })
         self.wake_event.set()
         return self.status()
 
+    def _maybe_push_scheduled_briefing(self) -> None:
+        with self.lock:
+            if not self.state.get('briefing_push_enabled'):
+                return
+            webhook = str(self.state.get('webhook_url') or '').strip()
+            push_time = str(self.state.get('briefing_push_time') or '08:30')
+            last_day = self.state.get('last_briefing_push_day')
+        if not webhook:
+            return
+        now = datetime.now(ZoneInfo(get_report_timezone()))
+        today = now.date().isoformat()
+        if last_day == today or now.strftime('%H:%M') < push_time:
+            return
+        try:
+            from briefing import generate_briefing
+            from task_queue import push_briefing_to_webhook
+            db = self.connect_fn()
+            try:
+                br = generate_briefing(db, period='day', anchor=today)
+            finally:
+                db.close()
+            if push_briefing_to_webhook(webhook, br):
+                with self.lock:
+                    self.state['last_briefing_push_day'] = today
+                    _save_json(self.config_path, {
+                        'enabled': self.state['enabled'],
+                        'desktop_notify': self.state['desktop_notify'],
+                        'webhook_url': self.state['webhook_url'],
+                        'briefing_push_enabled': self.state['briefing_push_enabled'],
+                        'briefing_push_time': self.state['briefing_push_time'],
+                        'last_briefing_push_day': today,
+                    })
+        except Exception:
+            pass
+
     def _notify(self, alerts: list[dict]) -> None:
         if not alerts:
             return
+        try:
+            from task_queue import EVENT_BUS
+            EVENT_BUS.publish('alert_new', {'count': len(alerts), 'top': alerts[0]})
+        except Exception:
+            pass
         with self.lock:
             desktop = bool(self.state.get('desktop_notify'))
             webhook = str(self.state.get('webhook_url') or '').strip()
@@ -487,6 +542,7 @@ class IntelligenceMonitor:
                     enabled = bool(self.state.get('enabled'))
                 if enabled:
                     self.poll_once(force=False)
+                self._maybe_push_scheduled_briefing()
             except Exception as exc:
                 with self.lock:
                     self.state['last_error'] = str(exc)

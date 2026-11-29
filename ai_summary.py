@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 from core import get_chat_context, search
 from reports import messages_by_range
+from semantic_search import hybrid_search
 
 
 def llm_config() -> dict:
@@ -126,20 +127,29 @@ def ask_hub(
         raise ValueError('问题不能为空')
     top_k = min(max(int(top_k), 5), 60)
 
-    # Extract meaningful search keywords from question (stop-word & Chinese token aware)
-    raw_terms = re.findall(r'[A-Za-z0-9_.-]{2,}|[\u4e00-\u9fff]{2,}', question)
-    terms: list[str] = []
-    for t in raw_terms:
-        if any('\u4e00' <= c <= '\u9fff' for c in t) and len(t) > 4:
-            for i in range(0, len(t) - 1, 2):
-                terms.append(t[i:i + 2])
-        else:
-            terms.append(t)
-    query_kw = ' '.join(terms[:5]) if terms else question[:30]
-    found = search(conn, group, query_kw, limit=top_k, start=start, end=end, chat_type=chat_type, newest_first=False)
-    rows = found['messages']
-    if not rows and len(terms) > 1:
-        # Broaden by searching individual 2-char Chinese / ASCII terms
+    # Primary retrieval: Hybrid Semantic + FTS5 RRF (catches both exact matches & semantic paraphrases)
+    hyb = hybrid_search(
+        conn, question, group=group, chat_type=chat_type,
+        start=start, end=end, limit=top_k, auto_index=True, allow_remote=allow_remote, opener=opener,
+    )
+    rows = hyb.get('messages') or []
+    retrieval_meta = {
+        'engine': 'hybrid_rrf',
+        'embedding_model': hyb.get('embedding_model'),
+        'fts_hits': hyb.get('fts_hits', 0),
+        'semantic_hits': hyb.get('semantic_hits', 0),
+    }
+
+    if not rows:
+        # Fallback: extract short 2-char Chinese / ASCII keywords
+        raw_terms = re.findall(r'[A-Za-z0-9_.-]{2,}|[\u4e00-\u9fff]{2,}', question)
+        terms: list[str] = []
+        for t in raw_terms:
+            if any('\u4e00' <= c <= '\u9fff' for c in t) and len(t) > 4:
+                for i in range(0, len(t) - 1, 2):
+                    terms.append(t[i:i + 2])
+            else:
+                terms.append(t)
         seen = set()
         for t in terms[:8]:
             part = search(conn, group, t, limit=max(5, top_k // 2), start=start, end=end, chat_type=chat_type, newest_first=True)
@@ -155,6 +165,7 @@ def ask_hub(
         return {
             'question': question,
             'mode': 'deterministic',
+            'retrieval': retrieval_meta,
             'answer': '本地数据库中未检索到与该问题相关的记录。',
             'evidence': [],
             'cited_ids': [],
@@ -179,12 +190,13 @@ def ask_hub(
             f"- [#{r['id']}] ({r['group_name']} · {r['ts']} · {r['sender']})：{_row_display_text(r, 160)}"
             for r in rows[:10]
         ]
-        note = '未配置本地 AI 模型，以下为基于 FTS5/关键词检索命中的原文证据线索：' if not cfg['configured'] else '当前模型为远端地址且未开启 allow_remote，已降级为本地纯证据检索：'
+        note = '未配置本地 AI 模型，以下为基于 FTS5 + 语义向量混合检索命中的原文证据线索：' if not cfg['configured'] else '当前模型为远端地址且未开启 allow_remote，已降级为本地纯证据检索：'
         return {
             'question': question,
             'mode': 'retrieval_only',
+            'retrieval': retrieval_meta,
             'answer': note + '\n' + '\n'.join(bullets),
-            'evidence': [{'id': r['id'], 'ts': r['ts'], 'group_name': r['group_name'], 'sender': r['sender'], 'content': _row_display_text(r, 240)} for r in rows[:15]],
+            'evidence': [{'id': r['id'], 'ts': r['ts'], 'group_name': r['group_name'], 'sender': r['sender'], 'content': _row_display_text(r, 240), 'match_sources': r.get('match_sources', ['fts5']), 'semantic_score': r.get('semantic_score', 0)} for r in rows[:15]],
             'cited_ids': [int(r['id']) for r in rows[:10]],
             'unverified_citations': [],
         }
@@ -212,9 +224,10 @@ def ask_hub(
     return {
         'question': question,
         'mode': 'rag_llm',
+        'retrieval': retrieval_meta,
         'model': used_cfg['model'],
         'answer': text,
-        'evidence': [{'id': r['id'], 'ts': r['ts'], 'group_name': r['group_name'], 'sender': r['sender'], 'content': _row_display_text(r, 240)} for r in rows[:15]],
+        'evidence': [{'id': r['id'], 'ts': r['ts'], 'group_name': r['group_name'], 'sender': r['sender'], 'content': _row_display_text(r, 240), 'match_sources': r.get('match_sources', ['fts5']), 'semantic_score': r.get('semantic_score', 0)} for r in rows[:15]],
         'cited_ids': [cid for cid in cited if cid in valid_ids],
         'unverified_citations': [cid for cid in cited if cid not in valid_ids],
     }

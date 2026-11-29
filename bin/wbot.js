@@ -12,6 +12,7 @@ Usage:
   wbot-hub mcp --data-dir ABSOLUTE_PATH [--python PATH] [--timezone IANA_TZ] [--wechat-dir ABSOLUTE_PATH] [--account NAME] [--allow-all-chats] [--enable-live-sync]
   wbot-hub boards --data-dir ABSOLUTE_PATH [--python PATH] [--chat NAME] [--out PATH] [--anonymize] [--timezone IANA_TZ]
   wbot-hub doctor --data-dir ABSOLUTE_PATH [--python PATH] [--wechat-dir ABSOLUTE_PATH] [--account NAME] [--timezone IANA_TZ]
+  wbot-hub diagnostics --data-dir ABSOLUTE_PATH [--python PATH] [--timezone IANA_TZ]
   wbot-hub tray --data-dir ABSOLUTE_PATH [--python PATH] [--wechat-dir ABSOLUTE_PATH] [--account NAME] [--allow-all-chats] [--timezone IANA_TZ] [--browser] [--port PORT]
 
 --data-dir         Required writable location for analysis DB, temporary files and reports.
@@ -45,7 +46,7 @@ function main(argv) {
     return;
   }
   let mode = 'web';
-  if (['mcp', 'boards', 'doctor', 'tray'].includes(argv[0])) { mode = argv[0]; argv = argv.slice(1); }
+  if (['mcp', 'boards', 'doctor', 'diagnostics', 'tray'].includes(argv[0])) { mode = argv[0]; argv = argv.slice(1); }
   const args = {};
   const chats = [];
   const valueFlags = new Set(['--data-dir', '--python', '--group', '--chat', '--wechat-dir', '--account', '--port', '--timezone', '--out']);
@@ -77,7 +78,9 @@ function main(argv) {
   if (args['--port'] && (!/^\d+$/.test(args['--port']) || Number(args['--port']) < 1 || Number(args['--port']) > 65535)) return fail('--port must be an integer from 1 to 65535.');
   if (mode === 'mcp' && (args['--auto'] || args['--browser'] || args['--port'])) return fail('mcp mode does not accept --auto, --browser, or --port.');
   if (mode === 'boards' && (args['--auto'] || args['--browser'] || args['--port'])) return fail('boards mode does not accept --auto, --browser, or --port.');
-  if (mode === 'doctor' && (args['--auto'] || args['--browser'] || args['--port'])) return fail('doctor mode does not accept --auto, --browser, or --port.');
+  if (mode === 'doctor' || mode === 'diagnostics') {
+    if (args['--auto'] || args['--browser'] || args['--port']) return fail(`${mode} mode does not accept --auto, --browser, or --port.`);
+  }
 
   const runtime = path.join(path.resolve(data), 'runtime');
   const temp = path.join(runtime, 'tmp');
@@ -109,7 +112,7 @@ function main(argv) {
   let scriptName = 'local_app.py';
   if (mode === 'mcp') scriptName = 'mcp_server.py';
   else if (mode === 'boards') scriptName = 'visual_boards.py';
-  else if (mode === 'doctor' || mode === 'tray') scriptName = 'tray_app.py';
+  else if (mode === 'doctor' || mode === 'diagnostics' || mode === 'tray') scriptName = 'tray_app.py';
   const script = path.join(root, scriptName);
   const childArgs = ['-B', '-u', script];
   if (mode === 'web' && args['--browser']) childArgs.push('--browser');
@@ -121,6 +124,8 @@ function main(argv) {
   } else if (mode === 'doctor') {
     childArgs.push('doctor');
     if (wechat) childArgs.push('--wechat-dir', wechat);
+  } else if (mode === 'diagnostics') {
+    childArgs.push('diagnostics');
   } else if (mode === 'tray') {
     childArgs.push('tray', '--port', args['--port'] || '8765');
     if (args['--browser']) childArgs.push('--browser');

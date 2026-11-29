@@ -137,7 +137,7 @@ def run_tray(*, port: int = 8765, open_browser: bool = False) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description='W-BOT Hub diagnostics & tray daemon.')
-    parser.add_argument('cmd', choices=['doctor', 'tray'])
+    parser.add_argument('cmd', choices=['doctor', 'diagnostics', 'tray'])
     parser.add_argument('--wechat-dir', default='')
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--browser', action='store_true')
@@ -147,6 +147,10 @@ def main():
         print(json.dumps(res, ensure_ascii=False, indent=2))
         if not res['ok']:
             sys.exit(1)
+    elif args.cmd == 'diagnostics':
+        from ops import export_diagnostic_bundle
+        res = export_diagnostic_bundle()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.cmd == 'tray':
         run_tray(port=args.port, open_browser=args.browser)
 

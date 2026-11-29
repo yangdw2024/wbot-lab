@@ -64,6 +64,7 @@ function view(v) {
     member: '成员画像',
     search: '原文检索',
     import: '数据导入',
+    ops: '任务与系统运维',
   };
   $('breadcrumb').textContent = `工作空间 / ${names[v] || v}`;
   if (v === 'monitor') loadMonitorView();
@@ -74,6 +75,7 @@ function view(v) {
   if (v === 'member') loadMember();
   if (v === 'search') loadSearch(true);
   if (v === 'wechat') loadWechatSummary();
+  if (v === 'ops') loadOpsView();
   window.scrollTo(0, 0);
 }
 
@@ -125,6 +127,9 @@ async function refresh() {
     }
     const s = await api('/api/stats', { group: state.group, chat_type: state.chatType });
     renderStats(s);
+    if ($('onboardingBanner')) {
+      $('onboardingBanner').hidden = state.onboardingDismissed || (s.total > 0);
+    }
     if (state.view === 'daily') loadDaily();
     if (state.view === 'member') loadMember();
     if (state.view === 'notes') loadNotes();
@@ -163,10 +168,30 @@ async function loadMember() {
 async function loadSearch(reset = true) {
   try {
     if (reset) state.searchOffset = 0;
+    const kw = $('searchTerm').value.trim();
+    if ($('searchSemantic')?.checked && kw) {
+      const j = await api('/api/search/hybrid', {
+        group: state.group,
+        chat_type: state.chatType,
+        keyword: kw,
+        start: $('searchStart').value,
+        end: $('searchEnd').value,
+        limit: 40,
+      });
+      $('searchCount').textContent = `混合语义检索引擎 (${j.embedding_model || 'local'}) · FTS5 命中 ${num(j.fts_hits || 0)} 条，语义向量命中 ${num(j.semantic_hits || 0)} 条，融合展示 ${num((j.messages || []).length)} 条`;
+      $('searchResults').innerHTML = (j.messages || []).map(m => {
+        const badges = (m.match_sources || []).map(s => `<span class="chip">${esc(s)}</span>`).join(' ');
+        const sim = m.semantic_score ? ` · 语义 ${m.semantic_score}` : '';
+        return `<div class="resultrow"><div class="resultmeta"><span>#${m.id} · ${esc(m.ts)} · <b>${esc(m.sender)}</b> · [${esc(typeLabel(m.chat_type))}] ${esc(m.group_name)} ${badges}${esc(sim)}</span><button class="plainlink" data-ctx-id="${m.id}">上下文 ↗</button></div><div class="resultbody">${esc(m.content)}</div></div>`;
+      }).join('') || empty('混合语义检索未找到相关记录');
+      $('searchPrev').hidden = true;
+      $('searchNext').hidden = true;
+      return;
+    }
     const j = await api('/api/search', {
       group: state.group,
       chat_type: state.chatType,
-      keyword: $('searchTerm').value.trim(),
+      keyword: kw,
       day: $('searchDay').value,
       start: $('searchStart').value,
       end: $('searchEnd').value,
@@ -199,6 +224,8 @@ async function loadMonitorView() {
     $('monitorToggleBtn').textContent = m.enabled ? '暂停实时监控' : '开启实时监控';
     $('monitorStatusBadge').textContent = m.running ? '巡检中…' : (m.enabled ? '监控运行中' : '未开启');
     $('monitorDesktopNotify').checked = !!m.desktop_notify;
+    if ($('monitorBriefPushEnabled')) $('monitorBriefPushEnabled').checked = !!m.briefing_push_enabled;
+    if ($('monitorBriefPushTime') && m.briefing_push_time) $('monitorBriefPushTime').value = m.briefing_push_time;
     $('monitorStatusText').textContent = (m.enabled ? '实时监控已开启。' : '实时监控当前未开启。')
       + (m.last_poll ? ` 上次巡检：${m.last_poll}，新增告警 ${m.last_alerts_count || 0} 条。` : '')
       + (m.last_error ? ` 最近错误：${m.last_error}` : '');
@@ -420,11 +447,73 @@ async function loadNotes() {
     $('notesList').innerHTML = (j.items || []).map(item => {
       const cats = (item.categories || []).map(c => `<span class="chip">${esc(c)}</span>`).join(' ');
       const ctxBtn = item.message_id ? `<button class="plainlink" data-ctx-id="${item.message_id}">上下文 ↗</button>` : '';
-      return `<div class="resultrow"><div class="resultmeta"><span>#${item.id} · ${esc(item.ts)} · <b>${esc(item.sender)}</b> · [${esc(typeLabel(item.chat_type))}] ${esc(item.group_name)} · ${cats} <span class="chip">${esc(item.status)}</span></span><div class="control-btns">${ctxBtn}<button class="plainlink" data-item-status="${item.id}" data-next-status="${item.status === 'done' ? 'open' : 'done'}">${item.status === 'done' ? '重开' : '标为完成'}</button><button class="plainlink" data-item-status="${item.id}" data-next-status="ignored">忽略</button></div></div><div class="resultbody">${esc(item.content)}</div></div>`;
+      return `<div class="resultrow"><div class="resultmeta"><span>#${item.id} · ${esc(item.ts)} · <b>${esc(item.sender)}</b> · [${esc(typeLabel(item.chat_type))}] ${esc(item.group_name)} · ${cats} <span class="chip">${esc(item.status)}</span></span><div class="control-btns">${ctxBtn}<button class="plainlink" data-github-tpl="${item.id}">GitHub Issue 模板</button><button class="plainlink" data-item-status="${item.id}" data-next-status="${item.status === 'done' ? 'open' : 'done'}">${item.status === 'done' ? '重开' : '标为完成'}</button><button class="plainlink" data-item-status="${item.id}" data-next-status="ignored">忽略</button></div></div><div class="resultbody">${esc(item.content)}</div></div>`;
     }).join('') || empty('当前筛选下没有 Bug、待办或线索条目');
   } catch (e) {
     $('notesList').innerHTML = empty(e.message);
   }
+}
+
+async function openGithubTemplate(itemId) {
+  try {
+    const tpl = await api('/api/action-items/github-template', { id: itemId });
+    $('contextTitle').textContent = `GitHub Issue 模板 · 条目 #${tpl.item_id}`;
+    const text = `# ${tpl.title}\n\nLabels: ${(tpl.labels || []).join(', ')}\n\n${tpl.body}`;
+    $('contextBody').innerHTML = `<div class="notice">可直接复制下方 Markdown 创建 GitHub Issue${tpl.github_token_configured ? '（已检测到 WBOT_GITHUB_TOKEN，也可通过 API 直推）' : ''}</div><pre class="ai-output">${esc(text)}</pre>`;
+    $('contextModal').hidden = false;
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function loadOpsView() {
+  try {
+    const [jobsRes, connRes, logsRes] = await Promise.all([
+      api('/api/jobs', { limit: 20 }),
+      api('/api/connectors'),
+      api('/api/ops/logs', { limit: 40 }),
+    ]);
+    const jobs = jobsRes.jobs || [];
+    $('opsJobsList').innerHTML = jobs.length
+      ? jobs.map(j => `<div class="resultrow"><div class="resultmeta"><span><b>${esc(j.title)}</b> · <code>${esc(j.id)}</code></span><span class="chip">${esc(j.status)} · ${num(j.progress || 0)}%</span></div><div class="muted">${esc(j.message || '')}${j.error ? ' · 错误：' + esc(j.error) : ''} · ${esc(j.updated_at || '')}</div></div>`).join('')
+      : empty('暂无后台队列任务');
+    const conns = connRes.connectors || [];
+    $('opsConnectorsList').innerHTML = conns.map(c => {
+      const tierCls = c.tier === 'official_core' ? 'tier-official' : 'tier-community';
+      const tierLabel = c.tier === 'official_core' ? '官方合规内核' : (c.tier === 'community_opt_in' ? '社区可选插件' : '用户插件');
+      return `<div class="resultrow"><div class="resultmeta"><span><b>${esc(c.name)}</b></span><span class="chip ${tierCls}">${tierLabel} · ${c.enabled ? '已启用' : '未启用'}</span></div><div class="muted">${esc(c.description)}</div></div>`;
+    }).join('');
+    const logs = logsRes.logs || [];
+    $('opsLogsList').innerHTML = logs.length
+      ? logs.slice(0, 20).map(l => `<div class="resultrow"><div class="resultmeta"><span><span class="chip">${esc((l.level || 'info').toUpperCase())}</span> <b>${esc(l.component || 'core')}</b> · ${esc(l.event || '')}</span><span class="muted">${esc(l.ts || '')}</span></div></div>`).join('')
+      : empty('暂无运行日志');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function submitOpsJob(jobType, params = {}) {
+  try {
+    const job = await post('/api/jobs/submit', { job_type: jobType, params });
+    $('opsActionOutput').innerHTML = `<div class="notice">后台任务已提交：<code>${esc(job.id)}</code>（${esc(job.title)}），状态自动刷新。</div>`;
+    await loadOpsView();
+    window.setTimeout(() => { if (state.view === 'ops') loadOpsView(); }, 1500);
+  } catch (e) {
+    $('opsActionOutput').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+  }
+}
+
+function connectEventStream() {
+  if (typeof EventSource === 'undefined') return;
+  try {
+    const es = new EventSource('/api/events');
+    es.addEventListener('job_update', () => {
+      if (state.view === 'ops') loadOpsView();
+    });
+    es.addEventListener('alert_new', () => {
+      pollAlertsBadge();
+    });
+  } catch (_) {}
 }
 
 async function openContext(messageId) {
@@ -806,9 +895,21 @@ $('monitorSaveOpts').addEventListener('click', async () => {
     await post('/api/monitor/config', {
       desktop_notify: $('monitorDesktopNotify').checked,
       webhook_url: $('monitorWebhookUrl').value.trim(),
+      briefing_push_enabled: $('monitorBriefPushEnabled')?.checked,
+      briefing_push_time: $('monitorBriefPushTime')?.value || '08:30',
     });
-    toast('通知设置已保存');
+    toast('通知与定时简报设置已保存');
     await loadMonitorView();
+  } catch (e) { toast(e.message, true); }
+});
+$('monitorPushBriefNow').addEventListener('click', async () => {
+  try {
+    const r = await post('/api/briefings/push', {
+      period: 'day',
+      group: state.group,
+      webhook_url: $('monitorWebhookUrl').value.trim(),
+    });
+    toast(r.message || (r.ok ? '今日简报已推送' : '推送失败'), !r.ok);
   } catch (e) { toast(e.message, true); }
 });
 $('sourceAddBtn').addEventListener('click', async () => {
@@ -999,6 +1100,8 @@ $('searchResults').addEventListener('click', e => {
 $('notesList').addEventListener('click', async e => {
   const btn = e.target.closest('[data-ctx-id]');
   if (btn) { openContext(btn.dataset.ctxId); return; }
+  const ghBtn = e.target.closest('[data-github-tpl]');
+  if (ghBtn) { openGithubTemplate(ghBtn.dataset.githubTpl); return; }
   const stBtn = e.target.closest('[data-item-status]');
   if (stBtn) {
     try {
@@ -1007,6 +1110,16 @@ $('notesList').addEventListener('click', async e => {
     } catch (err) { toast(err.message, true); }
   }
 });
+$('onboardingDismiss').addEventListener('click', () => { state.onboardingDismissed = true; $('onboardingBanner').hidden = true; });
+$('onbDemoBtn').addEventListener('click', () => $('demoButton').click?.() || post('/api/demo', {}).then(r => { toast(`演示数据已导入 ${r.added} 条`); return refresh(); }));
+$('onbImportBtn').addEventListener('click', () => view('import'));
+$('onbMonitorBtn').addEventListener('click', () => view('monitor'));
+$('opsRefreshBtn').addEventListener('click', loadOpsView);
+$('opsBuildSemanticBtn').addEventListener('click', () => submitOpsJob('semantic_index', { group: state.group }));
+$('opsBackupRotateBtn').addEventListener('click', () => submitOpsJob('backup_rotate', { keep: 7 }));
+$('opsDbVerifyBtn').addEventListener('click', () => submitOpsJob('db_verify', { rebuild_fts: true }));
+$('opsDiagExportBtn').addEventListener('click', () => submitOpsJob('diagnostic_bundle', {}));
+$('opsMediaEnqueueBtn').addEventListener('click', () => submitOpsJob('media_enqueue', { group: state.group }));
 $('contextClose').addEventListener('click', () => { $('contextModal').hidden = true; });
 $('now').textContent = new Date().toLocaleDateString('zh-CN');
 {
@@ -1034,6 +1147,7 @@ async function init() {
     if ($('reportGroup').value) await loadPeriodReport();
     await loadAutoStatus();
     await pollAlertsBadge();
+    connectEventStream();
     if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }

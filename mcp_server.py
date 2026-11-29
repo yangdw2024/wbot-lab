@@ -11,8 +11,12 @@ from core import (
     member_profile, search, stats, update_action_item,
 )
 from media_pipeline import enqueue_media_jobs, list_media_jobs, submit_media_text
+from ops import export_diagnostic_bundle
+from plugins import list_connectors
 from reports import data_coverage, messages_by_range, period_report
+from semantic_search import build_semantic_index, hybrid_search
 from sources import load_alert_rules, load_sources
+from task_queue import format_action_item_github
 from visual_boards import build_boards
 
 BASE_TOOLS = [
@@ -265,6 +269,54 @@ BASE_TOOLS = [
             'required': ['message_id'],
         },
     },
+    {
+        'name': 'hybrid_search',
+        'description': '结合 FTS5 全文检索与本地零联网/Embedding 语义向量的 RRF 混合检索，支持语义近义词与模糊意图匹配',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'query': {'type': 'string', 'description': '自然语言检索词或问题'},
+                'group': {'type': 'string'},
+                'chat_type': {'type': 'string', 'enum': ['group', 'private', 'self', 'service', 'imported', 'web_feed']},
+                'start': {'type': 'string'},
+                'end': {'type': 'string'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100},
+            },
+            'required': ['query'],
+        },
+    },
+    {
+        'name': 'build_semantic_index',
+        'description': '增量构建或刷新本地 SQLite 语义向量索引（默认零联网 256 维本地语义哈希，也可使用配置的 Embedding API）',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100000},
+            },
+        },
+    },
+    {
+        'name': 'list_connectors',
+        'description': '列出 W-BOT Hub 的 Open-Core 官方合规连接器、社区可选插件与用户插件状态',
+        'inputSchema': {'type': 'object', 'properties': {}},
+    },
+    {
+        'name': 'export_action_item_github',
+        'description': '将指定 Bug/待办行动条目格式化为带原文上下文证据的 GitHub Issue Markdown 模板',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'id': {'type': 'integer', 'minimum': 1},
+            },
+            'required': ['id'],
+        },
+    },
+    {
+        'name': 'export_diagnostics',
+        'description': '导出自动脱敏（去除微信号、密钥、内网 IP 与本机用户名）的系统健康诊断包 .zip',
+        'inputSchema': {'type': 'object', 'properties': {}},
+    },
 ]
 
 LIVE_SYNC_TOOLS = [
@@ -413,6 +465,23 @@ def run_tool(name, args):
                 db, args.get('message_id'), args.get('text', ''),
                 error=args.get('error', ''),
             )
+        if name == 'hybrid_search':
+            return hybrid_search(
+                db, args.get('query', ''),
+                group=args.get('group', ''), chat_type=args.get('chat_type', ''),
+                start=args.get('start', ''), end=args.get('end', ''),
+                limit=min(int(args.get('limit', 25)), 100),
+            )
+        if name == 'build_semantic_index':
+            return build_semantic_index(
+                db, group=args.get('group', ''), limit=min(int(args.get('limit', 50000)), 100000),
+            )
+        if name == 'list_connectors':
+            return list_connectors()
+        if name == 'export_action_item_github':
+            return format_action_item_github(db, int(args.get('id', 0)))
+        if name == 'export_diagnostics':
+            return export_diagnostic_bundle()
         raise ValueError('未知工具 ' + str(name))
     finally:
         db.close()
@@ -425,7 +494,7 @@ def handle(req):
         return {
             'protocolVersion': '2024-11-05',
             'capabilities': {'tools': {'listChanged': False}},
-            'serverInfo': {'name': 'wbot-lab-readonly', 'version': '0.5.0'},
+            'serverInfo': {'name': 'wbot-hub-mcp', 'version': '1.0.0'},
         }
     if method == 'ping':
         return {}

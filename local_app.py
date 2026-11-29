@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import secrets
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from adapters import import_via_adapter
 from auto_reports import AutoReports
 from briefing import generate_briefing, list_briefings
 from core import (
-    backup_database, connect, create_manual_action_item, daily_report,
+    app_resource_root, backup_database, connect, create_manual_action_item, daily_report,
     export_messages, extract_action_items, get_chat_context, get_report_timezone,
     groups, import_data, list_alerts, list_conflicts, load_topics,
     manage_action_items, mark_alerts_read, member_profile, resolve_conflict,
@@ -26,12 +27,16 @@ from core import (
 )
 from media_pipeline import enqueue_media_jobs, list_media_jobs, submit_media_text
 from monitor import IntelligenceMonitor, test_webhook
+from ops import export_diagnostic_bundle, list_backups, log_event, read_recent_logs, rotate_backups, verify_and_recover_db
+from plugins import list_connectors
 from report_export import export_all_reports
 from reports import data_coverage, period_report
+from semantic_search import build_semantic_index, embedding_config, hybrid_search
 from sources import (
     add_source, load_alert_rules, load_sources, remove_source,
     save_alert_rules, update_source_status,
 )
+from task_queue import EVENT_BUS, TaskQueue, format_action_item_github, push_action_item_to_github, push_briefing_to_webhook
 from visual_boards import build_boards, export_boards_html
 from wechat_snapshot import list_wechat_accounts
 from wechat_source import (
@@ -39,7 +44,7 @@ from wechat_source import (
     list_wechat_chats, sync_batch_chats, sync_target_chat,
 )
 
-ROOT = Path(__file__).resolve().parent
+ROOT = app_resource_root()
 MAX_BODY = 15 * 1024 * 1024
 SESSION_TOKEN = secrets.token_urlsafe(32)
 
@@ -212,6 +217,7 @@ class HistoryJobs:
 HISTORY_JOBS = HistoryJobs()
 AUTO_REPORTS = AutoReports()
 MONITOR = IntelligenceMonitor()
+TASK_QUEUE = TaskQueue()
 
 
 def open_isolated_browser(url):
@@ -296,6 +302,7 @@ class Handler(BaseHTTPRequestHandler):
         if p.path == '/api/session':
             chats = get_authorized_chats()
             return self.respond({
+                'version': '1.0.0',
                 'token': SESSION_TOKEN,
                 'group': TARGET_GROUP or (chats[0] if chats else ''),
                 'chats': chats,
@@ -303,7 +310,48 @@ class Handler(BaseHTTPRequestHandler):
                 'wechat_configured': bool(os.environ.get('WBOT_WECHAT_DIR', '').strip()),
                 'timezone': get_report_timezone(),
                 'llm': llm_config(),
+                'embedding': embedding_config(),
+                'github_token_configured': bool(os.environ.get('WBOT_GITHUB_TOKEN', '').strip()),
             })
+        if p.path == '/api/events':
+            once = q.get('once') == '1'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Connection', 'close' if once else 'keep-alive')
+            self._security_headers()
+            if once:
+                body = b'event: hello\ndata: {"ok":true}\n\n'
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.end_headers()
+            sub = EVENT_BUS.subscribe()
+            try:
+                self.wfile.write(b'event: hello\ndata: {"ok":true}\n\n')
+                self.wfile.flush()
+                for _ in range(120):
+                    try:
+                        evt = sub.get(timeout=10)
+                        payload = json.dumps(evt, ensure_ascii=False).encode('utf-8')
+                        self.wfile.write(b'event: ' + evt['type'].encode('utf-8') + b'\ndata: ' + payload + b'\n\n')
+                    except queue.Empty:
+                        self.wfile.write(b': heartbeat\n\n')
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                EVENT_BUS.unsubscribe(sub)
+            return
+        if p.path == '/api/connectors':
+            return self.respond(list_connectors())
+        if p.path == '/api/jobs':
+            return self.respond({'jobs': TASK_QUEUE.list_jobs(status=q.get('status', ''), limit=int(q.get('limit', '30')))})
+        if p.path == '/api/ops/logs':
+            return self.respond({'logs': read_recent_logs(limit=int(q.get('limit', '100')), level=q.get('level', ''))})
+        if p.path == '/api/ops/backups':
+            return self.respond({'backups': list_backups()})
         if p.path == '/api/wechat/status':
             try:
                 return self.respond(JOBS.get(q.get('id', '')))
@@ -359,6 +407,15 @@ class Handler(BaseHTTPRequestHandler):
                         regex=q.get('regex', '') in ('1', 'true', 'yes'),
                         newest_first=q.get('newest', '') in ('1', 'true', 'yes'),
                     )
+                elif p.path == '/api/search/hybrid':
+                    result = hybrid_search(
+                        db, q.get('keyword', ''),
+                        group=q.get('group', ''), chat_type=q.get('chat_type', ''),
+                        start=q.get('start', ''), end=q.get('end', ''),
+                        limit=min(int(q.get('limit', '30')), 200),
+                    )
+                elif p.path == '/api/action-items/github-template':
+                    result = format_action_item_github(db, int(q.get('id', '0')))
                 elif p.path == '/api/context':
                     result = get_chat_context(
                         db, q.get('id', ''),
@@ -452,9 +509,12 @@ class Handler(BaseHTTPRequestHandler):
             '/api/import', '/api/adapters/import', '/api/demo', '/api/wechat/start', '/api/wechat/save',
             '/api/wechat/chats', '/api/wechat/sync-batch', '/api/backup', '/api/reports/start',
             '/api/history/start', '/api/auto/config', '/api/topics',
-            '/api/ai/summarize', '/api/ask', '/api/briefings/generate',
-            '/api/action-items/create', '/api/action-items/update', '/api/conflicts/resolve',
+            '/api/ai/summarize', '/api/ask', '/api/briefings/generate', '/api/briefings/push',
+            '/api/action-items/create', '/api/action-items/update', '/api/action-items/push-github',
+            '/api/conflicts/resolve',
             '/api/media-jobs/enqueue', '/api/media-jobs/submit',
+            '/api/semantic/index', '/api/jobs/submit', '/api/jobs/cancel',
+            '/api/ops/backup-rotate', '/api/ops/diagnostics', '/api/ops/db-verify',
             '/api/boards/export', '/api/monitor/config', '/api/monitor/test-webhook',
             '/api/sources/add', '/api/sources/toggle', '/api/sources/remove',
             '/api/sources/poll', '/api/alert-rules', '/api/alerts/read',
@@ -495,6 +555,48 @@ class Handler(BaseHTTPRequestHandler):
                     group=obj.get('group', ''), use_llm=bool(obj.get('use_llm', False)),
                     allow_remote=bool(obj.get('allow_remote', False)),
                 ))
+            if self.path == '/api/briefings/push':
+                url = str(obj.get('webhook_url') or '').strip()
+                if not url:
+                    with MONITOR.lock:
+                        url = str(MONITOR.state.get('webhook_url') or '').strip()
+                if not url:
+                    raise ValueError('请先配置 Webhook 地址')
+                db = connect()
+                br = generate_briefing(
+                    db, period=obj.get('period', 'day'), anchor=obj.get('anchor', ''),
+                    group=obj.get('group', ''), use_llm=bool(obj.get('use_llm', False)),
+                    allow_remote=bool(obj.get('allow_remote', False)),
+                )
+                ok = push_briefing_to_webhook(url, br)
+                return self.respond({'ok': ok, 'briefing_id': br['id'], 'message': '简报已推送至 Webhook' if ok else 'Webhook 推送失败'})
+            if self.path == '/api/action-items/push-github':
+                db = connect()
+                return self.respond(push_action_item_to_github(db, int(obj.get('id', 0)), obj.get('repo', '')))
+            if self.path == '/api/semantic/index':
+                if obj.get('async', False):
+                    return self.respond(TASK_QUEUE.submit('semantic_index', {
+                        'group': obj.get('group', ''),
+                        'limit': int(obj.get('limit', 50000)),
+                        'allow_remote': bool(obj.get('allow_remote', False)),
+                    }))
+                db = connect()
+                return self.respond(build_semantic_index(
+                    db, group=obj.get('group', ''), limit=int(obj.get('limit', 50000)),
+                    allow_remote=bool(obj.get('allow_remote', False)),
+                ))
+            if self.path == '/api/jobs/submit':
+                return self.respond(TASK_QUEUE.submit(obj.get('job_type', ''), obj.get('params') or {}, title=obj.get('title', '')))
+            if self.path == '/api/jobs/cancel':
+                return self.respond(TASK_QUEUE.cancel_job(obj.get('id', '')))
+            if self.path == '/api/ops/backup-rotate':
+                db = connect()
+                return self.respond(rotate_backups(db, keep=int(obj.get('keep', 7))))
+            if self.path == '/api/ops/diagnostics':
+                return self.respond(export_diagnostic_bundle())
+            if self.path == '/api/ops/db-verify':
+                db = connect()
+                return self.respond(verify_and_recover_db(db, rebuild_fts=bool(obj.get('rebuild_fts', False))))
             if self.path == '/api/action-items/create':
                 db = connect()
                 return self.respond(create_manual_action_item(
@@ -563,6 +665,8 @@ class Handler(BaseHTTPRequestHandler):
                     enabled=obj.get('enabled'),
                     desktop_notify=obj.get('desktop_notify'),
                     webhook_url=obj.get('webhook_url'),
+                    briefing_push_enabled=obj.get('briefing_push_enabled'),
+                    briefing_push_time=obj.get('briefing_push_time'),
                 ))
             if self.path == '/api/sources/add':
                 return self.respond(add_source(
@@ -630,11 +734,13 @@ def main():
     except OSError as exc:
         print('所选端口可能被占用：', exc)
         sys.exit(1)
-    print(f'\nW-BOT Hub v0.5.0 已启动：http://127.0.0.1:{port}')
+    print(f'\nW-BOT Hub v1.0.0 已启动：http://127.0.0.1:{port}')
     print(f'当前报告时区：{get_report_timezone()}')
     print('请在浏览器打开上面的本机地址；按 Ctrl+C 退出。\n')
+    log_event('server_started', component='http', port=port, timezone=get_report_timezone())
     AUTO_REPORTS.start()
     MONITOR.start()
+    TASK_QUEUE.start()
     if '--browser' in sys.argv:
         open_isolated_browser(f'http://{host}:{port}')
     try:
@@ -642,6 +748,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        TASK_QUEUE.stop(timeout=5)
         MONITOR.stop(timeout=10)
         AUTO_REPORTS.stop(timeout=310)
         server.server_close()

@@ -21,20 +21,18 @@
 
 ---
 
-## Key Features (v0.5.0 · W-BOT Hub)
+## Key Features (v1.0.0 · W-BOT Hub Open-Core)
 
-- **Groups + Private Chats + Self-Memos + Web/RSS + Multi-Platform Imports**:
-  - Supports `@chatroom` group chats, private contacts, File Transfer Assistant, self-memo windows, multi-account selection (`--account`), and external **RSS / Atom / GitHub Releases / JSON / web pages**, with deep XML `<appmsg>` rich media card parsing (link titles, quoted replies, files, locations) and system message parsing (`wechat_msg_parser.py`).
-  - Single-snapshot multi-chat batch processing with `sort_seq` high-watermark incremental sync, plus full multi-platform adapters (`adapters.py`: Telegram forwards/replies/attachments, DiscordChatExporter JSON & Discord official Data Package CSV/JSON, Slack JSON, GitHub Issues/PRs, Markdown/Obsidian notes — all importable directly from the dashboard).
-- **Ask Hub Evidence Q&A, Cross-Source Briefings, Media Pipeline & Bug/TODO Kanban**:
-  - CJK bigram FTS5 full-text search (~51ms on 100k rows with automatic legacy NULL self-healing and `media_text` indexing), **Ask Hub** Q&A with clickable `[#ID]` context links and prompt-injection protection, and **daily/weekly cross-source briefings** (`briefing.py`) with briefing history.
-  - Local-first **media transcription/OCR job queue** (`media_pipeline.py`) that writes back `media_text` straight into FTS5, plus a persistent **Bug & TODO action kanban** (`action_items`).
-- **Real-Time Monitoring, Multi-Platform Webhooks & Alert Deduplication (`monitor.py` / `sources.py` / `web_ingest.py`)**:
-  - WeChat patrol uses DB file-fingerprint quick-checks; web sources support `ETag`/`Last-Modified` conditional requests and SSRF protection; alerts support **cooldown aggregation dedup**, Windows toast/browser notifications, and auto-formatted **Feishu / DingTalk / WeCom / Discord / generic Webhooks** with one-click connectivity testing.
-- **Enhanced MCP Server, Windows Tray/Diagnostics & Lightweight PWA (`tray_app.py` / `sw.js`)**:
-  - Provides **20 base tools** (`ask_hub`, `generate_briefing`, `list_action_items`, `update_action_item`, `list_media_jobs`, `submit_media_text`, `list_alerts`, `list_sources`, etc.) + 2 opt-in live sync tools; CLI supports `wbot-hub` alias, `--account`, `doctor`, `tray`, and `boards`; includes a static-shell-only PWA (`manifest.json` + `sw.js`, never caching `/api/*`).
-- **Data Integrity & Security Guardrails**:
-  - SQLCipher page-level HMAC validation + SQLite WAL committed-frame verification; source conflicts trigger atomic batch abort into `sync_conflicts`, with built-in dashboard adjudication (`keep_old` / `accept_new` / `ignore`).
+- **Open-Core Pluggable Compliance Architecture (`plugins.py`)**:
+  - Ships 7 fully compliant official core connectors (CSV/JSON/TXT, Telegram/Discord/Slack/GitHub/Markdown official export adapters, ETag Web/RSS/Atom feeds, Feishu/DingTalk/WeCom/Discord/generic Webhooks, GitHub Issues export, 25-tool MCP Server, hybrid semantic engine), cleanly decoupled from the opt-in local WeChat 4.x community connector (`--wechat-dir`).
+- **Hybrid Semantic Search (FTS5 + Zero-Network Vector / Embedding API) & Ask Hub (`semantic_search.py`)**:
+  - Combines CJK bigram FTS5 (~51ms on 100k rows) with SQLite `message_embeddings` (zero-network bilingual semantic hashing + NumPy acceleration, plus optional Ollama/OpenAI `/embeddings` API) via Reciprocal Rank Fusion (RRF) for both Search and Ask Hub.
+- **Persistent Background Task Queue, Live SSE & Workflow Automation (`task_queue.py` / `monitor.py`)**:
+  - SQLite-backed `background_jobs` queue with `/api/events` SSE live stream, scheduled daily cross-source briefing auto-push to Feishu/DingTalk/WeCom/Discord/Webhooks, and one-click Bug/TODO export to GitHub Issue Markdown templates (or direct push with `WBOT_GITHUB_TOKEN`).
+- **One-Click Windows Desktop Packaging & Industrial Ops (`desktop_launcher.py` / `ops.py` / `scripts/build_windows.py`)**:
+  - Standalone portable Windows `W-BOT-Hub.exe` builder + GitHub Actions release pipeline (zero Python/Node install required, with `SHA256SUMS.txt`), first-run onboarding wizard, structured rotating JSONL logs, PII-redacted diagnostic `.zip` export (`wbot-hub diagnostics`), automated SQLite backup rotation, media transcription/OCR queue (`media_pipeline.py`), and static-shell-only PWA.
+- **Enhanced MCP Server (25 Base Tools + 2 Opt-In Live Sync Tools)**:
+  - Includes `hybrid_search`, `build_semantic_index`, `list_connectors`, `export_action_item_github`, `export_diagnostics`, `list_media_jobs`, `submit_media_text`, `ask_hub`, `generate_briefing`, and more.
 
 ---
 

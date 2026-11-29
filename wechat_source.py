@@ -9,11 +9,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from core import DATA_ROOT, connect, get_chat_watermark
+from core import DATA_ROOT, app_resource_root, connect, get_chat_watermark
 from reports import data_coverage
 from wechat_ingest import ingest_wechat_rows
 
-ROOT = Path(__file__).resolve().parent
+ROOT = app_resource_root()
 TARGET_GROUP = os.environ.get('WBOT_GROUP', '').strip()
 
 
@@ -73,9 +73,14 @@ def _run_worker(payload_obj: dict) -> dict:
     env = os.environ.copy()
     env['PYTHONIOENCODING'] = 'utf-8'
     env['PYTHONDONTWRITEBYTECODE'] = '1'
+    cmd = (
+        [sys.executable, '--mode', 'worker']
+        if getattr(sys, 'frozen', False)
+        else [sys.executable, '-B', str(ROOT / 'wechat_reader_worker.py')]
+    )
     try:
         process = subprocess.run(
-            [sys.executable, '-B', str(ROOT / 'wechat_reader_worker.py')],
+            cmd,
             input=json.dumps(payload_obj, ensure_ascii=False).encode('utf-8'),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(ROOT), env=env,
             timeout=300, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),

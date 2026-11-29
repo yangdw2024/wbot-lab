@@ -16,11 +16,11 @@ import types
 from pathlib import Path
 
 import wechat_crypto_guard as crypto_guard
-from core import DATA_ROOT
+from core import DATA_ROOT, app_resource_root
 from wechat_snapshot import SnapshotError, discover_account, snapshot_account
 from wal_guard import WalError
 
-ROOT = Path(__file__).resolve().parent
+ROOT = app_resource_root()
 VENDOR = ROOT / 'vendor' / 'wechat_db_source' / 'db.py'
 VENDOR_SHA256 = 'e67f961e006f8b1333bfdd54d0709d03060a0b8035852aba41d68b2c827970bd'
 DEFAULT_SOURCE = os.environ.get('WBOT_WECHAT_DIR', '').strip()

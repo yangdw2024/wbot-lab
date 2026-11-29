@@ -14,6 +14,10 @@ from adapters import import_via_adapter
 from ai_summary import ask_hub
 from briefing import generate_briefing, list_briefings
 from media_pipeline import enqueue_media_jobs, list_media_jobs, submit_media_text
+from ops import export_diagnostic_bundle, log_event, read_recent_logs, redact_text, rotate_backups, verify_and_recover_db
+from plugins import list_connectors
+from semantic_search import build_semantic_index, hybrid_search
+from task_queue import TaskQueue, format_action_item_github
 from tray_app import run_doctor
 from wechat_snapshot import discover_account, list_wechat_accounts
 
@@ -72,7 +76,7 @@ class WbotTests(unittest.TestCase):
         info = handle({'method': 'initialize'})
         self.assertIn('serverInfo', info)
         tools = handle({'method': 'tools/list'})
-        self.assertEqual(len(tools['tools']), 20)
+        self.assertEqual(len(tools['tools']), 25)
 
     def test_xml_parser_adapters_fts5_kanban_briefing_and_ask_hub(self):
         xml = '<msg><appmsg><type>5</type><title>DeepSeek 推理新特性</title><des>支持长上下文与缓存</des><url>https://example.com/post</url></appmsg></msg>'
@@ -220,6 +224,72 @@ class WbotTests(unittest.TestCase):
             discover_account(wx_root)
         chosen, _, shards = discover_account(wx_root, account_filter='wx_acct_b')
         self.assertEqual((chosen.name, len(shards)), ('wx_acct_b', 1))
+
+    def test_v100_hybrid_semantic_ops_connectors_and_task_queue(self):
+        # 1. Hybrid semantic search matches paraphrases even without exact keyword overlap
+        rows = json.dumps([
+            {'time': '2026-11-29 09:00:00', 'sender': '甲', 'group': '工业测试群', 'content': 'API 套餐配额用完了，明天几点刷新重置余额？'},
+            {'time': '2026-11-29 09:05:00', 'sender': '乙', 'group': '工业测试群', 'content': '今天中午吃什么比较合适'},
+            {'time': '2026-11-29 09:10:00', 'sender': '丙', 'group': '工业测试群', 'content': 'bug: Clash TUN 模式导致校园内网连接超时，需要配置直连规则'},
+        ], ensure_ascii=False)
+        import_data(self.db, 'sem.json', rows)
+        idx = build_semantic_index(self.db, group='工业测试群')
+        self.assertEqual(idx['indexed'], 3)
+        # Query uses completely different words ("rate limit billing") that share semantic concept cluster with "配额/余额"
+        hyb = hybrid_search(self.db, 'rate limit quota billing', group='工业测试群', limit=5)
+        self.assertGreaterEqual(hyb['semantic_hits'], 1)
+        self.assertIn('配额', hyb['messages'][0]['content'])
+
+        # 2. Ask Hub now uses hybrid_rrf retrieval
+        ans = ask_hub(self.db, 'proxy tun connection timeout workaround', group='工业测试群')
+        self.assertEqual(ans['retrieval']['engine'], 'hybrid_rrf')
+        self.assertTrue(any('Clash TUN' in e['content'] for e in ans['evidence']))
+
+        # 3. GitHub Issue template export from persistent action item
+        kanban = manage_action_items(self.db, group='工业测试群', category='bug')
+        self.assertGreaterEqual(len(kanban['items']), 1)
+        tpl = format_action_item_github(self.db, kanban['items'][0]['id'])
+        self.assertTrue(tpl['title'].startswith('[Bug]'))
+        self.assertIn('Clash TUN', tpl['body'])
+
+        # 4. Open-Core connector separation
+        conns = list_connectors()
+        self.assertEqual(conns['architecture'], 'open-core-pluggable')
+        self.assertGreaterEqual(conns['official_count'], 7)
+        self.assertEqual(conns['community_count'], 1)
+
+        # 5. Ops: PII redaction, structured JSONL logging, backup rotation, DB verify & diagnostic zip
+        redacted = redact_text(r'User C:\Users\Alice logged in wxid_test12345 from 10.0.0.5 with sk-secret12345678')
+        self.assertNotIn('wxid_test12345', redacted)
+        self.assertNotIn('10.0.0.5', redacted)
+        self.assertNotIn('sk-secret12345678', redacted)
+        self.assertNotIn('Alice', redacted)
+        log_event('unit_test_evt', component='test', token='super-secret-value', detail='wxid_demo9999')
+        logs = read_recent_logs(limit=5)
+        self.assertTrue(any(l['event'] == 'unit_test_evt' and l.get('token') == '[REDACTED]' for l in logs))
+        rot = rotate_backups(self.db, keep=2)
+        self.assertTrue(Path(rot['created']).is_file())
+        ver = verify_and_recover_db(self.db, rebuild_fts=True)
+        self.assertTrue(ver['ok'])
+        diag = export_diagnostic_bundle(out_dir=Path(self.tmp.name) / 'diag')
+        self.assertTrue(Path(diag['path']).is_file())
+
+        # 6. Persistent background TaskQueue
+        db_path = Path(self.tmp.name) / 'test.sqlite3'
+        tq = TaskQueue(connect_fn=lambda: connect(db_path))
+        try:
+            job = tq.submit('db_verify', {'rebuild_fts': False})
+            import time
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                cur = tq.get_job(job['id'])
+                if cur['status'] in ('done', 'failed'):
+                    break
+                time.sleep(0.1)
+            self.assertEqual(cur['status'], 'done')
+            self.assertTrue(cur['result']['ok'])
+        finally:
+            tq.stop()
 
     def test_bad_input(self):
         with self.assertRaises(ValueError):

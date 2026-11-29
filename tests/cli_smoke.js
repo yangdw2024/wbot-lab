@@ -15,6 +15,7 @@ assert(run.stdout.includes('--chat'));
 assert(run.stdout.includes('--timezone'));
 assert(run.stdout.includes('boards'));
 assert(run.stdout.includes('doctor'));
+assert(run.stdout.includes('diagnostics'));
 assert(run.stdout.includes('tray'));
 assert(run.stdout.includes('--account'));
 

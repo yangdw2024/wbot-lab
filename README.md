@@ -23,20 +23,19 @@ W-BOT Lab 允许你在本机安全、只读地导入已登录桌面端微信（4
 
 ---
 
-## 核心特性（v0.5.0 · W-BOT Hub）
+## 核心特性（v1.0.0 · W-BOT Hub Open-Core 工业版）
 
-- **群聊 + 私聊 + 本人备忘 + 网页/RSS + 多平台导入全支持**：
-  - 支持 `@chatroom` 群聊、私聊联系人、文件传输助手、本人备忘窗口、多微信账号筛选（`--account`）以及外部 **RSS / Atom / GitHub Releases / JSON / 网页**，内置 `<appmsg>` XML 富媒体卡片（链接标题、引用回复、文件、位置）与系统消息深度解析（`wechat_msg_parser.py`）。
-  - 支持单快照多会话批处理与 `sort_seq` 高水位增量同步，以及完整多平台适配器（`adapters.py`：Telegram 转发/回复/附件、DiscordChatExporter 与官方数据包 CSV/JSON、Slack JSON、GitHub Issues/PR、Markdown/Obsidian 笔记，均可在看板直接导入）。
-- **Ask Hub 证据问答、跨源简报、媒体转写队列与 Bug/待办看板**：
-  - 启用 CJK 二元分词 FTS5 全文检索（10 万级数据 ~51ms 命中，支持旧库 NULL 自愈与 `media_text` 联合索引），提供 **Ask Hub** 问答（点击 `[#ID]` 直达原文上下文，防提示词注入）与 **每日/每周跨源情报简报**（`briefing.py` + 历史简报回溯）。
-  - 新增本地 **媒体转写/OCR 任务队列**（`media_pipeline.py`），支持语音/图片转写文本回写并即时进入 FTS5 检索；持久化 **Bug 与待办行动看板**（`action_items`），支持状态流转与手工新增。
-- **实时监控、多平台 Webhook 推送与告警降噪（`monitor.py` / `sources.py` / `web_ingest.py`）**：
-  - 微信巡检采用数据库文件指纹快检，网页源支持 `ETag`/`Last-Modified` 条件请求与安全 SSRF 防护；重要告警支持**冷却时间窗聚合去重**与 Windows 桌面弹窗/浏览器通知/**飞书·钉钉·企业微信·Discord·通用 Webhook**（支持一键测试推送）。
-- **增强型 MCP Server、Windows 托盘/诊断与轻量 PWA（`tray_app.py` / `sw.js`）**：
-  - 提供 **20 个基础工具**（含 `ask_hub`、`generate_briefing`、`list_action_items`、`update_action_item`、`list_media_jobs`、`submit_media_text`、`list_alerts`、`list_sources` 等）+ 2 个可选实时同步工具；CLI 提供 `wbot-hub` 别名、`--account`、`doctor` 健康诊断、`tray` 常驻守护与 `boards` 导出；看板支持仅缓存静态壳的轻量 PWA 离线外壳（绝不缓存 `/api/*`）。
-- **数据完整性与安全护栏**：
-  - SQLCipher 页级 HMAC 校验 + SQLite WAL 已提交帧验证；发现源记录冲突时整批中止并记录至 `sync_conflicts` 审计表，支持在看板可视化裁决（`keep_old` / `accept_new` / `ignore`）。
+- **Open-Core 合规连接器分层（`plugins.py`）**：
+  - 核心产品默认内置 **7 大完全合规连接器**（标准 CSV/JSON/TXT、Telegram/Discord/Slack/GitHub/Markdown 官方导出适配器、ETag 网页/RSS/Atom 订阅、飞书/钉钉/企微/Discord/通用 Webhook、GitHub Issues 行动导出、25 工具 MCP Server、混合语义检索引擎）；本机微信 4.x 只读快照作为独立解耦的**社区可选插件**，仅在显式授权 `--wechat-dir` 时启用。
+- **混合语义检索（FTS5 + 本地零联网向量 / Embedding API）与 Ask Hub（`semantic_search.py`）**：
+  - 结合 CJK 二元分词 FTS5（10 万行 ~51ms）与 SQLite 语义向量索引（内置零联网双语概念哈希 + NumPy 矩阵加速，并可选接 Ollama / OpenAI `/embeddings`），通过 RRF 融合排序解决“记得聊过某件事但忘了原词”的痛点；`Ask Hub` 支持点击 `[#ID]` 直达上下文与防提示词注入。
+- **持久化后台任务队列、SSE 实时推送与自动化闭环（`task_queue.py` / `monitor.py`）**：
+  - 新增 SQLite 持久化任务队列（`background_jobs`）与 `/api/events` SSE 实时事件流；支持**每日定时自动生成跨源晨报并推送至飞书/钉钉/企业微信/Discord/Webhook**；Bug/待办看板支持一键生成带上下文证据的 **GitHub Issue Markdown 模板**（配置 `WBOT_GITHUB_TOKEN` 后可一键直推）。
+- **一键 Windows 桌面可执行包 & 工业级运维（`desktop_launcher.py` / `ops.py` / `scripts/build_windows.py`）**：
+  - 提供 PyInstaller 独立便携包构建脚本与 GitHub Actions 自动 Release 流水线（产出免 Node/免 Python 的 `W-BOT-Hub.exe` + `Start-WBOT-Hub.bat` + `SHA256SUMS.txt`）。
+  - 内置首次使用引导向导、JSONL 轮转日志、自动脱敏诊断包导出（`wbot-hub diagnostics`，自动抹除微信号/密钥/内网 IP/本机用户名）、SQLite 备份轮换、媒体转写/OCR 队列（`media_pipeline.py`）及轻量 PWA 外壳。
+- **增强型 MCP Server（25 个基础工具 + 2 个可选实时同步工具）**：
+  - 新增 `hybrid_search`、`build_semantic_index`、`list_connectors`、`export_action_item_github`、`export_diagnostics`、`list_media_jobs`、`submit_media_text` 等工具，兼容 Claude Desktop / Codex / Cursor / DSH。
 
 ---
 

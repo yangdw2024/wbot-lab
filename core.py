@@ -9,12 +9,21 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-ROOT = Path(__file__).resolve().parent
+
+def app_resource_root() -> Path:
+    """Resolve bundled UI/vendor assets both from source checkout and PyInstaller frozen exe."""
+    if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
+        return Path(sys._MEIPASS).resolve()
+    return Path(__file__).resolve().parent
+
+
+ROOT = app_resource_root()
 _data_root = os.environ.get('WBOT_DATA_DIR', '').strip()
 if not _data_root or not Path(_data_root).is_absolute():
     raise RuntimeError('请通过 --data-dir 或 WBOT_DATA_DIR 指定绝对路径作为数据目录')
@@ -357,6 +366,29 @@ def connect(db_path=DB_PATH):
       unverified_ids TEXT NOT NULL DEFAULT '[]',
       stats_json TEXT NOT NULL DEFAULT '{}'
     );
+    CREATE TABLE IF NOT EXISTS message_embeddings (
+      message_id INTEGER PRIMARY KEY,
+      model TEXT NOT NULL,
+      dim INTEGER NOT NULL,
+      vector BLOB NOT NULL,
+      content_hash TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_embeddings_model ON message_embeddings(model);
+    CREATE TABLE IF NOT EXISTS background_jobs (
+      id TEXT PRIMARY KEY,
+      job_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      progress INTEGER NOT NULL DEFAULT 0,
+      message TEXT NOT NULL DEFAULT '',
+      params_json TEXT NOT NULL DEFAULT '{}',
+      result_json TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_bg_jobs_status ON background_jobs(status, updated_at DESC);
     ''')
 
     columns = {row[1] for row in conn.execute('PRAGMA table_info(messages)')}

@@ -1,7 +1,7 @@
 {
   "name": "@yangdw2024/wbot-lab",
-  "version": "0.5.0",
-  "description": "W-BOT Hub: Local-first Windows WeChat & multi-source intelligence hub, real-time alerts, visual boards, briefings, media pipeline and MCP",
+  "version": "1.0.0",
+  "description": "W-BOT Hub: Open-Core local-first multi-source intelligence workbench with hybrid semantic search, briefings, kanban, task queue, desktop packaging and MCP",
   "license": "MIT",
   "contentPolicy": {"class": "dual-use"},
   "repository": {"type": "git", "url": "https://github.com/yangdw2024/wbot-lab.git"},
@@ -13,6 +13,7 @@
   "files": [
     "bin",
     "scripts/generate_mock_data.py",
+    "scripts/build_windows.py",
     "docs/WORKFLOW_GUIDE.md",
     "*.py",
     "*.js",
