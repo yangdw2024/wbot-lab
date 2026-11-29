@@ -1,8 +1,8 @@
-"""Parent-side coordination for the explicitly authorized local group import."""
+"""Parent-side coordination for explicitly authorized local WeChat chat imports."""
 from __future__ import annotations
 
-import json
 import contextlib
+import json
 import msvcrt
 import os
 import subprocess
@@ -15,6 +15,31 @@ from wechat_ingest import ingest_wechat_rows
 
 ROOT = Path(__file__).resolve().parent
 TARGET_GROUP = os.environ.get('WBOT_GROUP', '').strip()
+
+
+def get_authorized_chats() -> list[str]:
+    """Return authorized chat names/IDs from WBOT_CHATS and legacy WBOT_GROUP."""
+    items: list[str] = []
+    raw_chats = os.environ.get('WBOT_CHATS', '').strip()
+    if raw_chats:
+        if raw_chats.startswith('['):
+            try:
+                loaded = json.loads(raw_chats)
+                if isinstance(loaded, list):
+                    items.extend(str(x).strip() for x in loaded if str(x).strip())
+            except json.JSONDecodeError:
+                pass
+        else:
+            for part in raw_chats.split(';;'):
+                if part.strip():
+                    items.append(part.strip())
+    if TARGET_GROUP and TARGET_GROUP not in items:
+        items.append(TARGET_GROUP)
+    return list(dict.fromkeys(items))
+
+
+def allow_any_chat() -> bool:
+    return os.environ.get('WBOT_ALLOW_ANY_CHAT', '').strip() == '1'
 
 
 @contextlib.contextmanager
@@ -30,7 +55,7 @@ def _sync_lock():
         try:
             msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as exc:
-            raise RuntimeError('已有微信群同步正在运行，请等待结束') from exc
+            raise RuntimeError('已有微信同步正在运行，请等待结束') from exc
         try:
             yield
         finally:
@@ -38,20 +63,9 @@ def _sync_lock():
             msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def sync_target_group(group):
-    if not TARGET_GROUP:
-        raise ValueError('请先通过 --group 指定有权读取的群名')
-    if group != TARGET_GROUP:
-        raise ValueError('只能读取启动时明确指定的群')
-    if not os.environ.get('WBOT_WECHAT_DIR', '').strip():
-        raise ValueError('请先通过 --wechat-dir 指定微信本地数据目录')
-    with _sync_lock():
-        return _sync_locked(group)
-
-
-def _sync_locked(group):
-    temp_root = DATA_ROOT/'runtime'/'wechat_tmp'
-    temp_root.mkdir(parents=True,exist_ok=True)
+def _run_worker(payload_obj: dict) -> dict:
+    temp_root = DATA_ROOT / 'runtime' / 'wechat_tmp'
+    temp_root.mkdir(parents=True, exist_ok=True)
     if not temp_root.resolve().is_relative_to(DATA_ROOT):
         raise RuntimeError('临时目录超出指定数据目录')
     if any(p.is_dir() and p.name.startswith('session_') for p in temp_root.iterdir()):
@@ -60,31 +74,87 @@ def _sync_locked(group):
     env['PYTHONIOENCODING'] = 'utf-8'
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     try:
-        process = subprocess.run([sys.executable,'-B',str(ROOT/'wechat_reader_worker.py')],
-                                 input=json.dumps({'group':group},ensure_ascii=False).encode('utf-8'),
-                                 stdout=subprocess.PIPE,stderr=subprocess.PIPE,cwd=str(ROOT),env=env,
-                                 timeout=300,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        process = subprocess.run(
+            [sys.executable, '-B', str(ROOT / 'wechat_reader_worker.py')],
+            input=json.dumps(payload_obj, ensure_ascii=False).encode('utf-8'),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(ROOT), env=env,
+            timeout=300, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError('微信历史读取超时；请检查 runtime/wechat_tmp 是否有未清理的临时副本') from exc
     try:
-        payload=json.loads(process.stdout.decode('utf-8'))
-    except (UnicodeDecodeError,json.JSONDecodeError) as exc:
+        payload = json.loads(process.stdout.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError('读取进程未返回有效结果；请检查临时目录') from exc
     if process.returncode != 0 or not payload.get('ok'):
         raise RuntimeError(payload.get('error') or '微信历史读取失败')
-    result=payload['result']
-    if result.get('group') != group or not str(result.get('group_id','')).endswith('@chatroom'):
-        raise RuntimeError('读取结果的群身份无法确认，未导入')
-    rows=result.get('rows')
-    if not isinstance(rows,list) or len(rows) != result.get('source_rows'):
+    return payload['result']
+
+
+def list_wechat_chats() -> dict:
+    if not os.environ.get('WBOT_WECHAT_DIR', '').strip():
+        raise ValueError('请先通过 --wechat-dir 指定微信本地数据目录')
+    with _sync_lock():
+        result = _run_worker({'action': 'list_chats'})
+    return {
+        'chats': result.get('chats', []),
+        'self_info': result.get('self_info', {}),
+        'source_shards': result.get('source_shards', 0),
+        'wal_committed_frames': result.get('wal_committed_frames', 0),
+        'note': '仅列出本机已有消息记录的微信会话元数据，未读取消息正文。',
+    }
+
+
+def sync_target_chat(chat, *, allow_any=None, conflict_policy='abort'):
+    chat = (chat or '').strip()
+    if not chat:
+        raise ValueError('请指定要读取的会话名称或微信号/群 ID')
+    authorized = get_authorized_chats()
+    any_allowed = allow_any_chat() if allow_any is None else bool(allow_any)
+    if not any_allowed:
+        if not authorized:
+            raise ValueError('请先通过 --chat 或 --group 指定有权读取的会话，或开启 --allow-all-chats')
+        if chat not in authorized:
+            raise ValueError('只能读取启动时明确授权的会话（可加 --allow-all-chats 或 --chat 指定）')
+    if not os.environ.get('WBOT_WECHAT_DIR', '').strip():
+        raise ValueError('请先通过 --wechat-dir 指定微信本地数据目录')
+    with _sync_lock():
+        return _sync_locked(chat, conflict_policy=conflict_policy)
+
+
+def sync_target_group(group):
+    """Backward-compatible wrapper for single-group sync."""
+    return sync_target_chat(group)
+
+
+def _sync_locked(chat, *, conflict_policy='abort'):
+    result = _run_worker({'action': 'sync_chat', 'chat': chat})
+    chat_id = str(result.get('chat_id') or result.get('group_id') or '').strip()
+    if not chat_id or (result.get('chat', result.get('group')) != chat):
+        raise RuntimeError('读取结果的会话身份无法确认，未导入')
+    rows = result.get('rows')
+    if not isinstance(rows, list) or len(rows) != result.get('source_rows'):
         raise RuntimeError('读取结果数量无法核对，未导入')
-    db=connect()
+    stored_name = chat if chat != chat_id else (result.get('display_name') or chat)
+    db = connect()
     try:
-        counts=ingest_wechat_rows(db,group,result['group_id'],rows)
-        coverage=data_coverage(db,group)
+        counts = ingest_wechat_rows(
+            db, stored_name, chat_id, rows,
+            chat_type=result.get('chat_type'), conflict_policy=conflict_policy,
+        )
+        coverage = data_coverage(db, stored_name)
     finally:
         db.close()
-    return {'group':group,'source_rows':result['source_rows'],'source_shards':result['source_shards'],
-            'matched_shards':result['matched_shards'],'wal_committed_frames':result['wal_committed_frames'],
-            **counts,'coverage':coverage,
-            'note':'只导入本机快照中的目标群；未同步到本机的历史、媒体正文及无法解析的信息可能缺失。'}
+    return {
+        'group': stored_name,
+        'chat': stored_name,
+        'chat_id': chat_id,
+        'chat_type': counts.get('chat_type', result.get('chat_type', 'group')),
+        'source_rows': result['source_rows'],
+        'source_shards': result['source_shards'],
+        'matched_shards': result['matched_shards'],
+        'wal_committed_frames': result['wal_committed_frames'],
+        **counts,
+        'coverage': coverage,
+        'note': '只导入本机快照中的目标会话；未同步到本机的历史、媒体正文及无法解析的信息可能缺失。',
+    }

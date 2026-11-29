@@ -1,6 +1,7 @@
 """Create a read-only, consistency-checked copy of one WeChat account's DB files."""
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import time
@@ -13,22 +14,25 @@ class SnapshotError(RuntimeError):
     pass
 
 
-def discover_account(root):
+def discover_account(root, account_filter=None):
     root = Path(root).resolve(strict=True)
+    account_filter = (account_filter if account_filter is not None else os.environ.get('WBOT_WECHAT_ACCOUNT', '')).strip()
     candidates = []
     for account in root.iterdir():
         if not account.is_dir():
+            continue
+        if account_filter and account.name != account_filter:
             continue
         storage = account / 'db_storage'
         contact = storage / 'contact' / 'contact.db'
         folder = storage / 'message'
         if not contact.is_file() or not folder.is_dir():
             continue
-        shards = sorted(p for p in folder.iterdir() if p.is_file() and re.fullmatch(r'message_\d+\.db',p.name))
+        shards = sorted(p for p in folder.iterdir() if p.is_file() and re.fullmatch(r'message_\d+\.db', p.name))
         if shards and any(p.stat().st_size > 4096 for p in shards):
             candidates.append((account, contact, shards))
     if len(candidates) != 1:
-        raise SnapshotError('无法唯一确定有消息数据的微信账号目录；请核对本机账号')
+        raise SnapshotError('无法唯一确定有消息数据的微信账号目录；请核对本机账号或设置 --account')
     account, contact, shards = candidates[0]
     for path in [contact] + shards:
         if not path.resolve(strict=True).is_relative_to(account.resolve(strict=True)):
@@ -59,9 +63,9 @@ def _source_state(databases):
     return state
 
 
-def snapshot_account(source_root, session_dir, attempts=3):
+def snapshot_account(source_root, session_dir, attempts=3, account_filter=None):
     """Copy only contact + message shards; refuse unstable or unverifiable WALs."""
-    account, contact, shards = discover_account(source_root)
+    account, contact, shards = discover_account(source_root, account_filter=account_filter)
     original = [contact] + shards
     session = Path(session_dir).resolve(strict=True)
     last_error = '微信数据库正在变化'
@@ -82,8 +86,10 @@ def snapshot_account(source_root, session_dir, attempts=3):
                     shutil.copyfile(wal_src, wal_dst)
                     wal_states[str(wal_dst)] = verify_snapshot(wal_dst, before[str(src)]['shm_header'])
             after = _source_state(original)
-            current_shards = sorted(p for p in (account/'db_storage'/'message').iterdir()
-                                    if p.is_file() and re.fullmatch(r'message_\d+\.db',p.name))
+            current_shards = sorted(
+                p for p in (account / 'db_storage' / 'message').iterdir()
+                if p.is_file() and re.fullmatch(r'message_\d+\.db', p.name)
+            )
             if before != after or current_shards != shards:
                 raise SnapshotError('复制期间微信数据库发生变化')
             return destination_root, 'account_0001', wal_states, len(shards)

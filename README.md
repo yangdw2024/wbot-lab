@@ -1,94 +1,123 @@
 # W-BOT Lab
 
-A Windows local-first prototype for analysing a WeChat group: import the locally available history, inspect messages through a local interface or MCP, and generate daily, weekly, monthly and yearly evidence-linked statistical reports.
+[简体中文](README.md) | [English](README_en.md)
 
-> **Early prototype.** Reports use fixed keyword rules and counts; they are not AI-generated semantic summaries. Image, video, voice and other media contents are not analysed. A local snapshot does not prove that the group's entire history has been collected.
+**Windows 本地优先的微信群聊与私聊/个人备忘分析台、日历周期报告与 MCP 工具集。**
 
-This package includes security-relevant local database-key access and is declared as dual-use. See [DISCLOSURE](DISCLOSURE) before use; read only data you are authorised to access.
+W-BOT Lab 允许你在本机安全、只读地导入已登录桌面端微信（4.x）中的指定群聊、私聊或个人备忘窗口（例如日常用于记录 Bug/灵感的本人对话窗口），在 `127.0.0.1` 网页看板中进行检索、Bug/待办提取和周期统计，并通过标准 stdio MCP 接入 Claude Desktop、Codex CLI、Cursor 或 DSH 等 AI 助手。
 
-## What it does
+> **100% 本地处理 · 隐私边界声明**
+> - **默认零联网**：本地 Web 看板、SQLite 数据库、FTS5/正则检索、Bug/待办提取和日/周/月/年 Markdown 报告均在本地离线完成，不会上传聊天记录。
+> - **不侵入微信运行逻辑**：只对微信本地数据库与 WAL 做只读快照复制与校验，从本机已登录微信进程内存中提取只读解密密钥且**不落盘保存密钥**，不注入代码、不自动发消息、不抓包逆向网络协议。
+> - **可选能力边界**：MCP 工具与可选 AI 总结默认仅查询本地已导入数据；若连接到云端 AI 客户端或自行配置远端 LLM 接口，检索内容将随你的主动查询发送给对应模型服务。详见 [DISCLOSURE](DISCLOSURE)。
 
-- Reads one explicitly configured group from locally stored WeChat 4.x database snapshots. The read-only adapter was exercised against one Windows WeChat 4.2.0.13 installation; compatibility with other versions is unverified.
-- Provides a localhost dashboard, search, CSV/JSON/TXT import, SQLite online backup and report export.
-- Groups records into day, Monday–Sunday week, month and year, using Asia/Singapore time. Reports are calculated from recorded messages and include message IDs as evidence.
-- Optionally refreshes reports once per day while the application runs. Automatic updates are off on first launch unless `--auto` is supplied or the user enables them in the interface.
-- Offers eight stdio MCP tools for local group metadata, search, coverage, date-range pagination and calendar statistics. MCP queries the analysis database; it does not itself start a WeChat sync.
+---
 
-## Requirements
+## 界面预览（Preview）
 
-- Windows, Node.js 18 or newer and a separately installed Python 3.10 or newer.
-- To read WeChat history, use an existing Python environment with the packages listed in `requirements-wechat.txt`. The npm package does **not** install Python or Python packages for you.
-- A logged-in WeChat desktop client and the absolute path containing its `xwechat_files` account directories. The reader requires one unambiguous account with message data.
-- The application needs a writable, explicitly chosen data directory **outside** the installed package directory. Database, reports, backups, temporary copies and browser profile go there.
+> 说明：以下为视觉展示占位路径，欢迎运行 `scripts/generate_mock_data.py` 生成脱敏演示数据后截图补齐。
 
-Optional screen OCR requires additional local PaddleOCR dependencies and model files. They are not included in the package; live window capture has not been validated successfully. The database sync and OCR are separate features.
+| 本地分析看板（Dashboard） | 日历周期报告（Calendar Report） | MCP 客户端联动（MCP Demo） |
+|---|---|---|
+| ![Dashboard](docs/assets/dashboard.png) | ![Calendar Report](docs/assets/calendar-report.png) | ![MCP Demo](docs/assets/mcp-demo.png) |
 
-## Install
+---
 
-Example using an E-drive prefix and cache on Windows PowerShell:
+## 核心特性（v0.3.0）
+
+- **群聊 + 私聊 + 本人备忘全支持**：
+  - 既支持 `@chatroom` 群聊，也支持私聊联系人、文件传输助手以及**本人对话窗口**（通过群名、备注、昵称或微信号/ID 匹配）。
+  - 支持在安全授权下发现本机有消息记录的微信会话列表（仅列出元数据，不直接导入正文）。
+- **Bug 与备忘自动提取**：
+  - 零联网规则引擎自动识别聊天记录中的 **Bug/报错线索、TODO/待办、代码路径/命令、网页链接**，支持一键查看前后上下文。
+- **高级检索与周期报告**：
+  - 支持多关键词、正则表达式、日期范围、发送者与会话类型筛选，并带分页及消息上下文回查。
+  - 按日、周一至周日周、月、年生成带消息 `#ID` 证据的 Markdown 报告，支持自定义 IANA 时区（`--timezone Asia/Shanghai` / `America/Phoenix` 等）。
+- **增强型 MCP Server**：
+  - 提供 `list_groups`、`list_chats`、`get_group_stats`、`get_daily_report`、`get_member_profile`、`search_messages`、`get_data_coverage`、`get_period_report`、`get_messages_by_range`、`extract_action_items`、`get_chat_context` 共 11 个只读分析工具；显式传入 `--enable-live-sync` 时额外开放 `list_live_wechat_chats` 与 `sync_wechat_chat`。
+- **数据完整性与安全护栏**：
+  - SQLCipher 页级 HMAC 校验 + SQLite WAL 已提交帧验证；发现源记录冲突时整批中止并记录至 `sync_conflicts` 审计表，避免静默覆盖。
+
+---
+
+## 环境要求
+
+- **操作系统**：Windows（用于本机微信 4.x 读取；离线 CSV/JSON/TXT 导入与合成测试可跨平台运行）
+- **Node.js**：18+
+- **Python**：3.10+（如需直读微信数据库，需安装 `requirements-wechat.txt` 中的 `cryptography`、`zstandard`、`tzdata`）
+- **微信桌面端**：Windows 微信 4.x（已在 `4.2.0.13` 实测；其他版本兼容性未全面验证）
+
+---
+
+## 3 分钟快速开始
+
+### 1. 安装（或源码运行）
 
 ```powershell
-New-Item -ItemType Directory -Force E:\wbot-temp | Out-Null
-$env:TMP = 'E:\wbot-temp'
-$env:TEMP = $env:TMP
+# 方式 A：通过 npm 安装
 npm install --prefix E:\wbot-tools --cache E:\wbot-npm-cache @yangdw2024/wbot-lab
-```
 
-Create or select a Python environment outside the system drive and install the tested dependencies there if they are not already present:
-
-```powershell
+# 准备独立 Python 虚拟环境并安装微信读取依赖
 E:\Python\python.exe -m venv E:\wbot-venv
 E:\wbot-venv\Scripts\python.exe -m pip install -r E:\wbot-tools\node_modules\@yangdw2024\wbot-lab\requirements-wechat.txt
 ```
 
-The example paths are placeholders. Select paths that exist on your computer.
-
-## Start the dashboard
+### 2. 先用脱敏示例数据体验看板（无需真实微信）
 
 ```powershell
-E:\wbot-tools\node_modules\.bin\wbot-lab.cmd `
-  --python E:\wbot-venv\Scripts\python.exe `
-  --data-dir E:\wbot-data `
-  --group 'Exact group name' `
-  --wechat-dir E:\WeChatData\xwechat_files `
-  --auto --browser
+# 生成脱敏合成群聊 + 个人 Bug 备忘演示数据到 E:\wbot-demo-data
+E:\wbot-venv\Scripts\python.exe scripts\generate_mock_data.py --data-dir E:\wbot-demo-data
+
+# 启动本地看板
+node bin\wbot.js --python E:\wbot-venv\Scripts\python.exe --data-dir E:\wbot-demo-data --timezone Asia/Shanghai --browser
 ```
 
-Open `http://127.0.0.1:8765` if the browser does not open. Use **同步本机群历史** to sync manually. Only the exact group specified on launch can be synced. Do not pass `--auto` to keep automatic sync disabled by default; it can later be enabled or paused in the dashboard. The daily schedule is 00:10 Asia/Singapore, with same-day catch-up on a later start and a 30-minute retry after an error. Keep both the app and WeChat running; there is no OS startup service. Saved automatic settings are bound to the group: use a separate data directory for a different group.
+### 3. 连接本机已登录微信（支持群聊与私聊/本人备忘）
 
-The dashboard can also be started without `--group` and `--wechat-dir` to work with files previously imported by the user; history sync and automatic updates then remain unavailable.
+确保电脑微信已登录，然后显式授权需要读取的会话（可重复传入多个 `--chat`，或使用 `--allow-all-chats` 允许在看板中发现并同步任意本地会话）：
 
-## MCP
+```powershell
+node bin\wbot.js `
+  --python E:\wbot-venv\Scripts\python.exe `
+  --data-dir E:\wbot-data `
+  --wechat-dir D:\WeChatData\xwechat_files `
+  --chat "你的群聊名称" `
+  --chat "你的个人备忘窗口" `
+  --timezone Asia/Shanghai `
+  --browser
+```
 
-The stdio entry point can be configured in an MCP client using the same data directory as the dashboard. Example:
+打开 `http://127.0.0.1:8765`，在「同步与周期报告」页点击 **同步本机历史**，或在传入 `--allow-all-chats` 后点击 **发现本机微信会话** 一键选择目标对话。
+
+---
+
+## 接入 MCP 客户端
+
+将以下配置添加到 Claude Desktop / Cursor / Codex / DSH 的 MCP 配置中（路径请替换为本机实际路径）：
 
 ```json
 {
   "mcpServers": {
     "wbot-lab": {
-      "command": "E:\\nodejs\\node.exe",
-      "args": ["E:\\wbot-tools\\node_modules\\@yangdw2024\\wbot-lab\\bin\\wbot.js", "mcp", "--python", "E:\\wbot-venv\\Scripts\\python.exe", "--data-dir", "E:\\wbot-data"]
+      "command": "node",
+      "args": [
+        "E:\\wbot-tools\\node_modules\\@yangdw2024\\wbot-lab\\bin\\wbot.js",
+        "mcp",
+        "--python", "E:\\wbot-venv\\Scripts\\python.exe",
+        "--data-dir", "E:\\wbot-data",
+        "--timezone", "Asia/Shanghai"
+      ]
     }
   }
 }
 ```
 
-Tools: `list_groups`, `get_group_stats`, `get_daily_report`, `get_member_profile`, `search_messages`, `get_data_coverage`, `get_period_report`, and `get_messages_by_range`. For subsequent pages pass both `next_cursor` and `snapshot_max_id` from the first page. The MCP process uses stdout for protocol frames only.
+> 如需允许 AI 客户端直接触发本机微信会话发现与同步，可额外在 `args` 中加入 `"--wechat-dir"`, `"D:\\WeChatData\\xwechat_files"`, `"--allow-all-chats"`, `"--enable-live-sync"`（请先评估你的模型隐私边界）。
 
-**Privacy:** a client can retrieve message contents and preserved source text. A cloud-connected client may transmit retrieved data to its model provider. Use a trusted local client when data must remain on the machine.
+---
 
-## Data handling and limits
+## 许可协议与致谢
 
-The history worker reads database keys from the owner's logged-in WeChat process in memory, snapshots the contact/message databases, checks page authentication and applicable WAL boundaries, and decrypts temporary copies under the chosen data directory. Temporary decrypted databases may contain other conversations even though only the configured group is imported. Keys are not intentionally written to a key cache. Normal completion and handled errors remove the temporary session; a crash or forced termination may leave a session under `runtime/wechat_tmp`. If one remains, the next sync stops and asks for inspection.
-
-Only the data already present on the local machine can be collected. Deleted, unsynchronised, incompatible or malformed records may be absent. Unknown senders and undated records are disclosed; undated records are excluded from calendar counts. Non-text records may contain metadata only. Matching an example ID to a message does not establish that a statement in the group is true. Imported records without a stable source ID use content-based deduplication, which can merge identical real messages.
-
-The web service listens on `127.0.0.1` and uses request-origin and session-token checks; it is not a strong security boundary against other processes running as the same user. Secure the selected data directory and backups. No chat content, database, backup, key, OCR model or screenshot is included in the npm package or repository.
-
-## Development and validation
-
-From a checkout on Windows, use a disposable data directory and install `requirements-dev.txt` into a separate Python environment. Run `python -B -m unittest discover -s tests -p test_workflow.py -v` and `node tests/ui_smoke.js`. The tests use synthetic data. A prior machine-specific integration test verified one group's local import and deduplication; this does not validate other WeChat versions or complete history.
-
-## Licensing and attribution
-
-The original project has no confirmed open-source license and the package is marked `UNLICENSED`; public availability does not grant a reuse license for the original project code. The separately included upstream `vendor/wechat_db_source/db.py` is distributed with its Apache-2.0 license and attribution in that directory. No third-party model weights are bundled.
+- 本仓库原创代码采用 [MIT License](LICENSE)。
+- 内置的第三方数据库读取模块 `vendor/wechat_db_source/db.py` 遵循其原始的 [Apache-2.0 License](vendor/wechat_db_source/LICENSE)，来源说明见 [SOURCE.md](vendor/wechat_db_source/SOURCE.md)。
+- 使用前请阅读安全与合规声明：[DISCLOSURE](DISCLOSURE)。

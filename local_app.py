@@ -1,4 +1,4 @@
-"""Local chat analysis service. Project files and runtime data remain on D/E."""
+"""Local chat analysis service. Project files and runtime data remain in chosen workspace."""
 from __future__ import annotations
 
 import json
@@ -12,18 +12,29 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from core import (
-    connect, groups, stats, daily_report, member_profile, search, import_data,
-    export_messages, save_screen_capture, screen_summary, screen_search, backup_database,
-)
-from reports import data_coverage, period_report
-from report_export import export_all_reports
-from wechat_source import sync_target_group, TARGET_GROUP
+from ai_summary import llm_config, summarize_range
 from auto_reports import AutoReports
+from core import (
+    backup_database, connect, daily_report, export_messages, extract_action_items,
+    get_chat_context, get_report_timezone, groups, import_data, load_topics,
+    member_profile, save_custom_topics, save_screen_capture, screen_search,
+    screen_summary, search, stats,
+)
+from report_export import export_all_reports
+from reports import data_coverage, period_report
+from wechat_source import (
+    TARGET_GROUP, allow_any_chat, get_authorized_chats,
+    list_wechat_chats, sync_target_chat,
+)
 
 ROOT = Path(__file__).resolve().parent
 MAX_BODY = 15 * 1024 * 1024
 SESSION_TOKEN = secrets.token_urlsafe(32)
+
+
+def sync_target_group(group):
+    """Compatibility alias for tests/patches targeting local_app.sync_target_group."""
+    return sync_target_chat(group)
 
 
 class CaptureJobs:
@@ -35,7 +46,7 @@ class CaptureJobs:
 
     def start(self, group, delay):
         if not isinstance(group, str) or not group.strip() or len(group) > 120:
-            raise ValueError('请填写完整群名')
+            raise ValueError('请填写完整会话名称')
         try:
             delay = int(delay)
         except (TypeError, ValueError):
@@ -109,7 +120,7 @@ class ReportJobs:
 
     def start(self, group):
         if not isinstance(group, str) or not group.strip() or len(group) > 120:
-            raise ValueError('请填写完整群名')
+            raise ValueError('请填写完整会话名称')
         with self.lock:
             if self.job and self.job['status'] == 'running':
                 raise ValueError('已有报告生成任务正在运行')
@@ -148,24 +159,29 @@ REPORT_JOBS = ReportJobs()
 
 class HistoryJobs:
     """Explicit user-triggered local history synchronization."""
+
     def __init__(self):
         self.lock = threading.Lock()
         self.job = None
 
-    def start(self, group):
-        if not TARGET_GROUP or group != TARGET_GROUP:
-            raise ValueError('请先在启动时指定目标群，且只能读取该群')
+    def start(self, chat):
+        chat = (chat or '').strip()
+        if not chat:
+            raise ValueError('请填写要同步的会话名称或微信号/群 ID')
+        authorized = get_authorized_chats()
+        if not allow_any_chat() and (not authorized or chat not in authorized):
+            raise ValueError('只能读取启动时明确授权的会话（可加 --allow-all-chats 或 --chat 指定）')
         with self.lock:
             if self.job and self.job['status'] == 'running':
-                raise ValueError('已有微信群同步正在运行')
-            job = {'id': secrets.token_urlsafe(18), 'status': 'running'}
+                raise ValueError('已有微信同步正在运行')
+            job = {'id': secrets.token_urlsafe(18), 'status': 'running', 'chat': chat}
             self.job = job
-        threading.Thread(target=self._run, args=(job, group), daemon=True).start()
+        threading.Thread(target=self._run, args=(job, chat), daemon=True).start()
         return {'id': job['id'], 'status': 'running'}
 
-    def _run(self, job, group):
+    def _run(self, job, chat):
         try:
-            result = sync_target_group(group)
+            result = sync_target_group(chat)
             with self.lock:
                 if self.job is job:
                     job['result'], job['status'] = result, 'ready'
@@ -214,7 +230,6 @@ def open_isolated_browser(url):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         if '--quiet' not in sys.argv:
-            # Do not log search strings or group names embedded in query strings.
             sys.stderr.write('%s %s\n' % (self.command, urlparse(self.path).path))
 
     def _security_headers(self):
@@ -266,7 +281,16 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(p.query).items()}
         if p.path == '/api/session':
-            return self.respond({'token': SESSION_TOKEN, 'group': TARGET_GROUP})
+            chats = get_authorized_chats()
+            return self.respond({
+                'token': SESSION_TOKEN,
+                'group': TARGET_GROUP or (chats[0] if chats else ''),
+                'chats': chats,
+                'allow_any_chat': allow_any_chat(),
+                'wechat_configured': bool(os.environ.get('WBOT_WECHAT_DIR', '').strip()),
+                'timezone': get_report_timezone(),
+                'llm': llm_config(),
+            })
         if p.path == '/api/wechat/status':
             try:
                 return self.respond(JOBS.get(q.get('id', '')))
@@ -284,22 +308,46 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond({'error': str(exc)}, 400)
         if p.path == '/api/auto/status':
             return self.respond(AUTO_REPORTS.status())
+        if p.path == '/api/topics':
+            return self.respond(load_topics())
         if p.path.startswith('/api/'):
             db = None
             try:
                 db = connect()
                 if p.path == '/api/groups':
-                    result = groups(db)
+                    result = groups(db, chat_type=q.get('chat_type', ''))
                 elif p.path == '/api/stats':
-                    result = stats(db, q.get('group', ''))
+                    result = stats(db, q.get('group', ''), chat_type=q.get('chat_type', ''))
                 elif p.path == '/api/daily':
                     result = daily_report(db, q.get('group', ''), q.get('day', ''))
                 elif p.path == '/api/member':
                     result = member_profile(db, q.get('group', ''), q.get('member', ''))
                 elif p.path == '/api/search':
-                    result = search(db, q.get('group', ''), q.get('keyword', ''),
-                                    q.get('member', ''), q.get('day', ''),
-                                    min(int(q.get('limit', '100')), 500), int(q.get('offset', '0')))
+                    result = search(
+                        db, q.get('group', ''), q.get('keyword', ''),
+                        q.get('member', ''), q.get('day', ''),
+                        min(int(q.get('limit', '100')), 500), int(q.get('offset', '0')),
+                        start=q.get('start', ''), end=q.get('end', ''),
+                        chat_type=q.get('chat_type', ''), kind=q.get('kind', ''),
+                        regex=q.get('regex', '') in ('1', 'true', 'yes'),
+                        newest_first=q.get('newest', '') in ('1', 'true', 'yes'),
+                    )
+                elif p.path == '/api/context':
+                    result = get_chat_context(
+                        db, q.get('id', ''),
+                        before=int(q.get('before', '5')), after=int(q.get('after', '5')),
+                    )
+                elif p.path == '/api/notes':
+                    result = extract_action_items(
+                        db, q.get('group', ''),
+                        chat_type=q.get('chat_type', ''),
+                        start=q.get('start', ''), end=q.get('end', ''),
+                        category=q.get('category', ''), keyword=q.get('keyword', ''),
+                        limit=min(int(q.get('limit', '100')), 500),
+                    )
+                elif p.path == '/api/conflicts':
+                    rows = [dict(r) for r in db.execute('SELECT * FROM sync_conflicts ORDER BY id DESC LIMIT 100')]
+                    result = {'conflicts': rows}
                 elif p.path == '/api/export':
                     result = export_messages(db, q.get('group', ''), q.get('day', ''))
                 elif p.path == '/api/wechat/summary':
@@ -336,7 +384,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._valid_host():
             return self.respond({'error': '无效的本机地址'}, 403)
-        if self.path not in ('/api/import', '/api/demo', '/api/wechat/start', '/api/wechat/save', '/api/backup', '/api/reports/start', '/api/history/start', '/api/auto/config', '/api/shutdown'):
+        allowed = (
+            '/api/import', '/api/demo', '/api/wechat/start', '/api/wechat/save',
+            '/api/wechat/chats', '/api/backup', '/api/reports/start',
+            '/api/history/start', '/api/auto/config', '/api/topics',
+            '/api/ai/summarize', '/api/shutdown',
+        )
+        if self.path not in allowed:
             return self.respond({'error': '接口不存在'}, 404)
         if not self._allow_post():
             return
@@ -348,6 +402,8 @@ class Handler(BaseHTTPRequestHandler):
             obj = json.loads(self.rfile.read(length))
             if not isinstance(obj, dict):
                 raise ValueError('请求必须是 JSON 对象')
+            if self.path == '/api/wechat/chats':
+                return self.respond(list_wechat_chats())
             if self.path == '/api/wechat/start':
                 return self.respond(JOBS.start(obj.get('group', ''), obj.get('delay', 10)))
             if self.path == '/api/wechat/save':
@@ -355,14 +411,23 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/reports/start':
                 return self.respond(REPORT_JOBS.start(obj.get('group', '')))
             if self.path == '/api/history/start':
-                return self.respond(HISTORY_JOBS.start(obj.get('group', '')))
+                return self.respond(HISTORY_JOBS.start(obj.get('chat') or obj.get('group', '')))
             if self.path == '/api/auto/config':
                 return self.respond(AUTO_REPORTS.set_enabled(obj.get('enabled')))
+            if self.path == '/api/topics':
+                return self.respond(save_custom_topics(obj.get('topics', {})))
+            if self.path == '/api/ai/summarize':
+                db = connect()
+                return self.respond(summarize_range(
+                    db, obj.get('group', ''), obj.get('start', ''), obj.get('end', ''),
+                    focus=obj.get('focus', ''), max_messages=obj.get('max_messages', 120),
+                    allow_remote=bool(obj.get('allow_remote', False)),
+                ))
             if self.path == '/api/shutdown':
                 with HISTORY_JOBS.lock, REPORT_JOBS.lock, JOBS.lock:
                     if ((HISTORY_JOBS.job and HISTORY_JOBS.job['status'] == 'running') or
                             (REPORT_JOBS.job and REPORT_JOBS.job['status'] == 'running') or
-                            (JOBS.job and JOBS.job['status'] in ('waiting','capturing','recognizing','saving'))):
+                            (JOBS.job and JOBS.job['status'] in ('waiting', 'capturing', 'recognizing', 'saving'))):
                         raise ValueError('请等待正在进行的手动任务结束，再退出工具')
                 self.respond({'message': '服务正在退出；进行中的自动任务会先完成。'})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -404,7 +469,8 @@ def main():
     except OSError as exc:
         print('所选端口可能被占用：', exc)
         sys.exit(1)
-    print(f'\nW-BOT Lab 已启动：http://127.0.0.1:{port}')
+    print(f'\nW-BOT Lab v0.3.0 已启动：http://127.0.0.1:{port}')
+    print(f'当前报告时区：{get_report_timezone()}')
     print('请在浏览器打开上面的本机地址；按 Ctrl+C 退出。\n')
     AUTO_REPORTS.start()
     if '--browser' in sys.argv:

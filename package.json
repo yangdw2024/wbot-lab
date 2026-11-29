@@ -1,8 +1,8 @@
 {
   "name": "@yangdw2024/wbot-lab",
-  "version": "0.2.2",
-  "description": "Local Windows WeChat group analytics, calendar reports and read-only MCP tools",
-  "license": "UNLICENSED",
+  "version": "0.3.0",
+  "description": "Local-first Windows WeChat group & private chat analytics, bug-memo extraction, calendar reports and MCP",
+  "license": "MIT",
   "contentPolicy": {"class": "dual-use"},
   "repository": {"type": "git", "url": "https://github.com/yangdw2024/wbot-lab.git"},
   "homepage": "https://github.com/yangdw2024/wbot-lab#readme",
@@ -10,7 +10,24 @@
   "bin": {"wbot-lab": "bin/wbot.js"},
   "engines": {"node": ">=18"},
   "os": ["win32"],
-  "files": ["bin", "*.py", "*.js", "*.html", "*.css", "sample.csv", "requirements-wechat.txt", "DISCLOSURE", "CHANGELOG.md", "vendor/wechat_db_source/db.py", "vendor/wechat_db_source/LICENSE", "vendor/wechat_db_source/SOURCE.md"],
-  "keywords": ["wechat", "group", "analytics", "mcp", "local-first"],
+  "files": [
+    "bin",
+    "scripts/generate_mock_data.py",
+    "*.py",
+    "*.js",
+    "*.html",
+    "*.css",
+    "sample.csv",
+    "requirements-wechat.txt",
+    "LICENSE",
+    "DISCLOSURE",
+    "CHANGELOG.md",
+    "README.md",
+    "README_en.md",
+    "vendor/wechat_db_source/db.py",
+    "vendor/wechat_db_source/LICENSE",
+    "vendor/wechat_db_source/SOURCE.md"
+  ],
+  "keywords": ["wechat", "mcp-server", "analytics", "local-first", "windows", "dashboard"],
   "publishConfig": {"access": "public"}
 }

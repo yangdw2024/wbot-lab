@@ -588,7 +588,7 @@ class McpProcessTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors='replace'))
             responses = [json.loads(line) for line in proc.stdout.decode('utf-8').splitlines()]
             self.assertEqual(responses[0]['error']['code'], -32700)
-            self.assertEqual(len(responses[2]['result']['tools']), 8)
+            self.assertEqual(len(responses[2]['result']['tools']), 11)
 
     def test_real_mcp_sdk_period_report(self):
         from mcp import ClientSession, StdioServerParameters
@@ -604,13 +604,100 @@ class McpProcessTests(unittest.TestCase):
                     async with ClientSession(reader,writer,read_timeout_seconds=15) as session:
                         await session.initialize()
                         listing=await session.list_tools()
-                        self.assertEqual(len(listing.tools),8)
+                        self.assertEqual(len(listing.tools),11)
                         response=await session.call_tool('get_period_report',{'group':'测试群','period':'year','anchor':'2026-11-20'})
                         self.assertFalse(response.is_error)
                         result=json.loads(response.content[0].text)
                         self.assertEqual((result['period'],result['totals']['messages']),('year',0))
                         self.assertEqual(result['coverage']['completeness'],'unknown')
             asyncio.run(run_client())
+
+
+class UpgradeFeatureTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=TEST_TMP)
+        self.db = core.connect(Path(self.tmp.name) / 'upgrade.sqlite3')
+
+    def tearDown(self):
+        self.db.close()
+        self.tmp.cleanup()
+
+    def test_private_self_chat_ingest_and_atomic_conflict_abort(self):
+        row1 = {'shard': 'message_0.db', 'local_id': 1, 'sort_seq': 1, 'type': '文本',
+                'create_time': 1767225600, 'sender_username': 'wxid_self_01',
+                'sender_name': '合成个人备忘', 'content': 'bug: 登录报错 403'}
+        res1 = wechat_ingest.ingest_wechat_rows(self.db, '合成个人备忘', 'wxid_self_01', [row1], chat_type='self')
+        self.assertEqual((res1['added'], res1['chat_type'], res1['conflict_aborted']), (1, 'self', False))
+        new_row = dict(row1, local_id=2, sort_seq=2, content='新消息不应半截提交')
+        changed_row = dict(row1, content='已篡改正文')
+        res2 = wechat_ingest.ingest_wechat_rows(self.db, '合成个人备忘', 'wxid_self_01', [new_row, changed_row], chat_type='self')
+        self.assertEqual((res2['added'], res2['conflicts'], res2['conflict_aborted']), (0, 1, True))
+        self.assertEqual(core.stats(self.db, '合成个人备忘')['total'], 1)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM sync_conflicts').fetchone()[0], 1)
+
+    def test_regex_search_context_action_items_and_timezone(self):
+        with mock.patch.dict(os.environ, {'WBOT_TIMEZONE': 'America/Phoenix'}):
+            row = {'shard': 'message_0.db', 'local_id': 10, 'sort_seq': 10, 'type': '文本',
+                   'create_time': 1767225600, 'sender_username': 'wxid_self_01',
+                   'sender_name': '合成个人备忘', 'content': 'TODO: check https://example.com error 502'}
+            wechat_ingest.ingest_wechat_rows(self.db, '合成个人备忘', 'wxid_self_01', [row], chat_type='self')
+            msgs = core.search(self.db, '合成个人备忘', r'error\s+\d+', regex=True)
+            self.assertEqual((msgs['total'], msgs['messages'][0]['ts']), (1, '2025-12-31 17:00:00'))
+            notes = core.extract_action_items(self.db, '合成个人备忘', chat_type='self')
+            self.assertEqual(set(notes['items'][0]['categories']), {'bug', 'todo', 'link'})
+            ctx = core.get_chat_context(self.db, msgs['messages'][0]['id'])
+            self.assertEqual(ctx['target']['id'], msgs['messages'][0]['id'])
+
+    def test_worker_list_chats_and_read_private_self_chat(self):
+        contact_db = sqlite3.connect(':memory:')
+        contact_db.row_factory = sqlite3.Row
+        contact_db.execute('CREATE TABLE contact(username TEXT, nick_name TEXT, remark TEXT, alias TEXT)')
+        contact_db.execute("INSERT INTO contact VALUES ('wxid_self_01', '合成个人备忘', '', 'synthetic-self')")
+        contact_db.execute("INSERT INTO contact VALUES ('room1@chatroom', '测试群', '', '')")
+        msg_table = 'Msg_' + hashlib.md5(b'wxid_self_01').hexdigest()
+        msg_db = sqlite3.connect(':memory:')
+        msg_db.row_factory = sqlite3.Row
+        msg_db.execute(f'CREATE TABLE {msg_table}(local_id INT, local_type INT, real_sender_id INT, create_time INT, message_content TEXT, compress_content BLOB, sort_seq INT)')
+        msg_db.execute(f"INSERT INTO {msg_table} VALUES (1, 1, 1, 1767225600, 'bug note', NULL, 1)")
+
+        class NoCloseProxy:
+            def __init__(self, inner):
+                self._inner = inner
+            def execute(self, *args, **kwargs):
+                return self._inner.execute(*args, **kwargs)
+            def close(self):
+                pass
+
+        class FakeDB:
+            _db_files = [('contact\\contact.db', 'contact.db', 1), ('message\\message_0.db', 'message_0.db', 1)]
+            def _open(self, rel):
+                return NoCloseProxy(contact_db if 'contact' in rel else msg_db)
+            def _message_dbs(self):
+                return ['message\\message_0.db']
+            def get_self_info(self):
+                return {'username': 'wxid_self_01', 'nick_name': '合成个人备忘', 'remark': ''}
+            def _msg_conns(self, user):
+                return [(NoCloseProxy(msg_db), msg_table)] if user == 'wxid_self_01' else []
+            def _shard_maps(self, tables):
+                return {'message_0.db': {1: 'wxid_self_01'}}
+            def _shard_rows(self, tables, ext, order_ext=''):
+                return [{'local_id': 1, 'local_type': 1, 'real_sender_id': 1, 'create_time': 1767225600,
+                         'message_content': 'bug note', 'compress_content': None, 'sort_seq': 1, 'shard': 'message_0.db'}]
+            def _msg_row_to_dict(self, row, maps):
+                return {'local_id': row['local_id'], 'type': '文本', 'sender_id': 1, 'sender_username': 'wxid_self_01',
+                        'create_time': row['create_time'], 'content': row['message_content'], 'sort_seq': 1, 'shard': 'message_0.db'}
+
+        try:
+            chats, self_info = wechat_reader_worker._list_chats(FakeDB())
+            self.assertEqual((len(chats), chats[0]['chat_type'], self_info['nick_name']), (1, 'self', '合成个人备忘'))
+            chat_id, chat_type, display_name, rows, expected, matched = wechat_reader_worker._read_chat(
+                FakeDB(), '合成个人备忘', wechat_reader_worker.QuietLogger()
+            )
+            self.assertEqual((chat_id, chat_type, display_name, expected, matched), ('wxid_self_01', 'self', '合成个人备忘', 1, 1))
+            self.assertEqual(rows[0]['sender_name'], '合成个人备忘')
+        finally:
+            contact_db.close()
+            msg_db.close()
 
 
 if __name__ == '__main__':

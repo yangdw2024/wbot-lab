@@ -64,24 +64,28 @@ def export_all_reports(conn, group, destination=None):
     try:
         coverage = data_coverage(conn, group)
         if not coverage['available_messages']:
-            raise ValueError('该群没有已收录消息，暂时无法生成周期报告')
+            raise ValueError('该会话没有已收录消息，暂时无法生成周期报告')
         days = [row[0] for row in conn.execute(
-            'SELECT DISTINCT substr(ts,1,10) FROM messages WHERE group_name=? ORDER BY 1', (group.strip(),))]
-        periods = {name: {} for name in ('day','week','month','year')}
+            'SELECT DISTINCT substr(ts,1,10) FROM messages WHERE group_name=? ORDER BY 1', (group.strip(),)
+        )]
+        periods = {name: {} for name in ('day', 'week', 'month', 'year')}
         for day in days:
             for name in periods:
                 start, end = period_bounds(name, day)
                 periods[name][start] = (day, end)
-        slug = re.sub(r'[^A-Za-z0-9._-]+', '_', group).strip('._-')[:36] or 'group'
+        slug = re.sub(r'[^A-Za-z0-9._-]+', '_', group).strip('._-')[:36] or 'chat'
         slug += '_' + hashlib.sha256(group.encode('utf-8')).hexdigest()[:8]
         parent = Path(destination) if destination is not None else DATA_ROOT / 'reports'
-        folder = parent / slug / (datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+secrets.token_hex(3))
+        folder = parent / slug / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + secrets.token_hex(3))
         folder.mkdir(parents=True, exist_ok=False)
-        labels = {'day':'01_日报','week':'02_周报','month':'03_月报','year':'04_年报'}
-        index = ['# 周期报告索引', '', '- 群：' + _escape(group),
-                 f"- 已收录范围：{coverage['available_from']} 至 {coverage['available_to']}；完整性未知。",
-                 '- 仅为有已收录消息的周期生成报告；没有文件不代表该周期没有讨论。',
-                 '- 内容是可回查的规则统计，并非大模型语义总结。', '']
+        labels = {'day': '01_日报', 'week': '02_周报', 'month': '03_月报', 'year': '04_年报'}
+        index = [
+            '# 周期报告索引', '', '- 会话：' + _escape(group),
+            f"- 类型：{_escape(coverage.get('chat_type', 'group'))}",
+            f"- 已收录范围：{coverage['available_from']} 至 {coverage['available_to']}；完整性未知。",
+            '- 仅为有已收录消息的周期生成报告；没有文件不代表该周期没有讨论。',
+            '- 内容是可回查的规则统计，并非大模型语义总结。', '',
+        ]
         counts = {}
         for kind, entries in periods.items():
             sub = folder / labels[kind]

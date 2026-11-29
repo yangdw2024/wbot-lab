@@ -1,62 +1,290 @@
 """MCP tool server over standard JSON-RPC 2.0 stdio (newline-delimited). No dependencies."""
-import json, sys
-from core import connect, groups, stats, daily_report, member_profile, search
-from reports import data_coverage, period_report, messages_by_range
+import json
+import os
+import sys
 
-TOOLS=[
- {'name':'list_groups','description':'列出本地已导入群及消息量','inputSchema':{'type':'object','properties':{}}},
- {'name':'get_group_stats','description':'查询群消息统计、成员排名、日期趋势和关键词话题','inputSchema':{'type':'object','properties':{'group':{'type':'string','description':'群名（不填为全部）'}}}},
- {'name':'get_daily_report','description':'获取指定日期的可追溯群聊日报','inputSchema':{'type':'object','properties':{'group':{'type':'string'},'day':{'type':'string','description':'YYYY-MM-DD'}},'required':['group','day']}},
- {'name':'get_member_profile','description':'查询指定成员发言统计与原文证据（不做心理推断）','inputSchema':{'type':'object','properties':{'group':{'type':'string'},'member':{'type':'string'}},'required':['group','member']}},
- {'name':'search_messages','description':'在本地数据库中按关键词、成员和日期检索聊天原文','inputSchema':{'type':'object','properties':{'group':{'type':'string'},'keyword':{'type':'string'},'member':{'type':'string'},'day':{'type':'string'},'limit':{'type':'integer','minimum':1,'maximum':200},'offset':{'type':'integer','minimum':0}}}},
- {'name':'get_data_coverage','description':'查看指定群已收录的时间范围；不代表完整历史','inputSchema':{'type':'object','properties':{'group':{'type':'string'}},'required':['group']}},
- {'name':'get_period_report','description':'按日、周、月或年统计已收录消息并返回消息 ID 引用；这是规则统计而非语义推断','inputSchema':{'type':'object','properties':{'group':{'type':'string'},'period':{'type':'string','enum':['day','week','month','year']},'anchor':{'type':'string','description':'周期内任一天，YYYY-MM-DD'}},'required':['group','period','anchor']}},
- {'name':'get_messages_by_range','description':'按日期范围分页读取消息原文；结束日期不包含在范围内，使用返回的 cursor 与 snapshot_max_id 继续读取','inputSchema':{'type':'object','properties':{'group':{'type':'string'},'start':{'type':'string'},'end':{'type':'string'},'limit':{'type':'integer','minimum':1,'maximum':200},'cursor':{'type':'object','properties':{'ts':{'type':'string'},'id':{'type':'integer'}},'required':['ts','id']},'snapshot_max_id':{'type':'integer','minimum':0}},'required':['group','start','end']}}
+from core import (
+    connect, daily_report, extract_action_items, get_chat_context,
+    groups, member_profile, search, stats,
+)
+from reports import data_coverage, messages_by_range, period_report
+
+BASE_TOOLS = [
+    {
+        'name': 'list_groups',
+        'description': '列出本地已导入会话（含群聊与私聊/自我备忘）及消息量',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'chat_type': {'type': 'string', 'enum': ['group', 'private', 'self', 'service', 'imported']},
+            },
+        },
+    },
+    {
+        'name': 'list_chats',
+        'description': '列出本地已导入的全部会话（群聊、私聊、自我备忘）及其类型、时间范围和消息数',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'chat_type': {'type': 'string', 'enum': ['group', 'private', 'self', 'service', 'imported']},
+            },
+        },
+    },
+    {
+        'name': 'get_group_stats',
+        'description': '查询会话消息统计、成员排名、日期趋势和关键词话题',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string', 'description': '会话名称（不填为全部）'},
+                'chat_type': {'type': 'string', 'enum': ['group', 'private', 'self', 'service', 'imported']},
+            },
+        },
+    },
+    {
+        'name': 'get_daily_report',
+        'description': '获取指定日期的可追溯日报',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {'group': {'type': 'string'}, 'day': {'type': 'string', 'description': 'YYYY-MM-DD'}},
+            'required': ['group', 'day'],
+        },
+    },
+    {
+        'name': 'get_member_profile',
+        'description': '查询指定成员发言统计与原文证据（不做心理推断）',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {'group': {'type': 'string'}, 'member': {'type': 'string'}},
+            'required': ['group', 'member'],
+        },
+    },
+    {
+        'name': 'search_messages',
+        'description': '在本地数据库中按关键词/正则、成员、会话类型和日期范围检索聊天原文',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string'},
+                'keyword': {'type': 'string'},
+                'member': {'type': 'string'},
+                'day': {'type': 'string'},
+                'start': {'type': 'string', 'description': '起始日期 YYYY-MM-DD（含）'},
+                'end': {'type': 'string', 'description': '结束日期 YYYY-MM-DD（不含）'},
+                'chat_type': {'type': 'string', 'enum': ['group', 'private', 'self', 'service', 'imported']},
+                'kind': {'type': 'string'},
+                'regex': {'type': 'boolean'},
+                'newest_first': {'type': 'boolean'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200},
+                'offset': {'type': 'integer', 'minimum': 0},
+            },
+        },
+    },
+    {
+        'name': 'get_data_coverage',
+        'description': '查看指定会话已收录的时间范围与类型；不代表完整历史',
+        'inputSchema': {'type': 'object', 'properties': {'group': {'type': 'string'}}, 'required': ['group']},
+    },
+    {
+        'name': 'get_period_report',
+        'description': '按日、周、月或年统计已收录消息并返回消息 ID 引用；这是规则统计而非语义推断',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string'},
+                'period': {'type': 'string', 'enum': ['day', 'week', 'month', 'year']},
+                'anchor': {'type': 'string', 'description': '周期内任一天，YYYY-MM-DD'},
+            },
+            'required': ['group', 'period', 'anchor'],
+        },
+    },
+    {
+        'name': 'get_messages_by_range',
+        'description': '按日期范围分页读取消息原文；结束日期不包含在范围内，使用返回的 cursor 与 snapshot_max_id 继续读取',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string'},
+                'start': {'type': 'string'},
+                'end': {'type': 'string'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200},
+                'cursor': {'type': 'object', 'properties': {'ts': {'type': 'string'}, 'id': {'type': 'integer'}}, 'required': ['ts', 'id']},
+                'snapshot_max_id': {'type': 'integer', 'minimum': 0},
+            },
+            'required': ['group', 'start', 'end'],
+        },
+    },
+    {
+        'name': 'extract_action_items',
+        'description': '提取群聊或个人备忘会话（如 Bug 记录窗口）中的 Bug/报错、待办、代码路径和链接线索',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string', 'description': '会话名称（不填则跨所有已导入会话提取）'},
+                'chat_type': {'type': 'string', 'enum': ['group', 'private', 'self', 'service', 'imported']},
+                'start': {'type': 'string'},
+                'end': {'type': 'string'},
+                'category': {'type': 'string', 'enum': ['bug', 'todo', 'code', 'link']},
+                'keyword': {'type': 'string'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200},
+            },
+        },
+    },
+    {
+        'name': 'get_chat_context',
+        'description': '按消息 ID 获取同会话的前后上下文消息，用于核查完整对话脉络',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'message_id': {'type': 'integer', 'minimum': 1},
+                'before': {'type': 'integer', 'minimum': 0, 'maximum': 50},
+                'after': {'type': 'integer', 'minimum': 0, 'maximum': 50},
+            },
+            'required': ['message_id'],
+        },
+    },
 ]
 
-def run_tool(name,args):
-    db=connect()
+LIVE_SYNC_TOOLS = [
+    {
+        'name': 'list_live_wechat_chats',
+        'description': '只读列出本机已登录微信中有消息记录的群聊与私聊会话元数据（仅在显式开启 --enable-live-sync 时可用）',
+        'inputSchema': {'type': 'object', 'properties': {}},
+    },
+    {
+        'name': 'sync_wechat_chat',
+        'description': '从本机已登录微信同步指定授权会话（群聊、私聊或自我备忘对话）到本地分析库（仅在显式开启 --enable-live-sync 时可用）',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {'chat': {'type': 'string', 'description': '会话名称、备注、昵称或微信号/群ID'}},
+            'required': ['chat'],
+        },
+    },
+]
+
+
+def _live_sync_enabled() -> bool:
+    return (
+        os.environ.get('WBOT_MCP_LIVE_SYNC', '').strip() == '1'
+        and bool(os.environ.get('WBOT_WECHAT_DIR', '').strip())
+    )
+
+
+def active_tools():
+    return BASE_TOOLS + (LIVE_SYNC_TOOLS if _live_sync_enabled() else [])
+
+
+def run_tool(name, args):
+    if name in ('list_live_wechat_chats', 'sync_wechat_chat'):
+        if not _live_sync_enabled():
+            raise ValueError('当前 MCP 服务未开启实时微信同步（需显式传入 --enable-live-sync 和 --wechat-dir）')
+        from wechat_source import list_wechat_chats, sync_target_chat
+        if name == 'list_live_wechat_chats':
+            return list_wechat_chats()
+        return sync_target_chat(args.get('chat', ''))
+
+    db = connect()
     try:
-        if name=='list_groups':return groups(db)
-        if name=='get_group_stats':return stats(db,args.get('group',''))
-        if name=='get_daily_report':return daily_report(db,args.get('group',''),args.get('day',''))
-        if name=='get_member_profile':return member_profile(db,args.get('group',''),args.get('member',''))
-        if name=='search_messages':return search(db,args.get('group',''),args.get('keyword',''),args.get('member',''),args.get('day',''),min(int(args.get('limit',50)),200),args.get('offset',0))
-        if name=='get_data_coverage':return data_coverage(db,args.get('group',''))
-        if name=='get_period_report':return period_report(db,args.get('group',''),args.get('period',''),args.get('anchor',''))
-        if name=='get_messages_by_range':return messages_by_range(db,args.get('group',''),args.get('start',''),args.get('end',''),limit=args.get('limit',100),cursor=args.get('cursor'),snapshot_max_id=args.get('snapshot_max_id'))
-        raise ValueError('未知工具 '+name)
+        if name in ('list_groups', 'list_chats'):
+            return groups(db, chat_type=args.get('chat_type', ''))
+        if name == 'get_group_stats':
+            return stats(db, args.get('group', ''), chat_type=args.get('chat_type', ''))
+        if name == 'get_daily_report':
+            return daily_report(db, args.get('group', ''), args.get('day', ''))
+        if name == 'get_member_profile':
+            return member_profile(db, args.get('group', ''), args.get('member', ''))
+        if name == 'search_messages':
+            return search(
+                db,
+                args.get('group', ''),
+                args.get('keyword', ''),
+                args.get('member', ''),
+                args.get('day', ''),
+                min(int(args.get('limit', 50)), 200),
+                args.get('offset', 0),
+                start=args.get('start', ''),
+                end=args.get('end', ''),
+                chat_type=args.get('chat_type', ''),
+                kind=args.get('kind', ''),
+                regex=bool(args.get('regex', False)),
+                newest_first=bool(args.get('newest_first', False)),
+            )
+        if name == 'get_data_coverage':
+            return data_coverage(db, args.get('group', ''))
+        if name == 'get_period_report':
+            return period_report(db, args.get('group', ''), args.get('period', ''), args.get('anchor', ''))
+        if name == 'get_messages_by_range':
+            return messages_by_range(
+                db, args.get('group', ''), args.get('start', ''), args.get('end', ''),
+                limit=args.get('limit', 100), cursor=args.get('cursor'),
+                snapshot_max_id=args.get('snapshot_max_id'),
+            )
+        if name == 'extract_action_items':
+            return extract_action_items(
+                db, args.get('group', ''),
+                chat_type=args.get('chat_type', ''),
+                start=args.get('start', ''),
+                end=args.get('end', ''),
+                category=args.get('category', ''),
+                keyword=args.get('keyword', ''),
+                limit=min(int(args.get('limit', 100)), 200),
+            )
+        if name == 'get_chat_context':
+            return get_chat_context(
+                db, args.get('message_id'),
+                before=args.get('before', 5), after=args.get('after', 5),
+            )
+        raise ValueError('未知工具 ' + str(name))
     finally:
         db.close()
 
+
 def handle(req):
-    method=req.get('method');params=req.get('params') or {}
-    if method=='initialize':return {'protocolVersion':'2024-11-05','capabilities':{'tools':{'listChanged':False}},'serverInfo':{'name':'wbot-lab-readonly','version':'0.1.0'}}
-    if method=='ping':return {}
-    if method=='tools/list':return {'tools':TOOLS}
-    if method=='tools/call':
+    method = req.get('method')
+    params = req.get('params') or {}
+    if method == 'initialize':
+        return {
+            'protocolVersion': '2024-11-05',
+            'capabilities': {'tools': {'listChanged': False}},
+            'serverInfo': {'name': 'wbot-lab-readonly', 'version': '0.3.0'},
+        }
+    if method == 'ping':
+        return {}
+    if method == 'tools/list':
+        return {'tools': active_tools()}
+    if method == 'tools/call':
         try:
-            result=run_tool(params.get('name'),params.get('arguments') or {})
-            return {'content':[{'type':'text','text':json.dumps(result,ensure_ascii=False)}]}
-        except Exception as exc:return {'content':[{'type':'text','text':str(exc)}],'isError':True}
-    if method and method.startswith('notifications/'):return None
-    raise ValueError('不支持的方法 '+str(method))
+            result = run_tool(params.get('name'), params.get('arguments') or {})
+            return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}]}
+        except Exception as exc:
+            return {'content': [{'type': 'text', 'text': str(exc)}], 'isError': True}
+    if method and method.startswith('notifications/'):
+        return None
+    raise ValueError('不支持的方法 ' + str(method))
+
 
 def main():
     # stdout is reserved for MCP JSON-RPC frames.
-    for stream in (sys.stdin,sys.stdout):
-        if hasattr(stream,'reconfigure'): stream.reconfigure(encoding='utf-8')
+    for stream in (sys.stdin, sys.stdout):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     for line in sys.stdin:
-        req=None
+        req = None
         try:
-            req=json.loads(line)
-            if not isinstance(req,dict): raise ValueError('请求必须是 JSON 对象')
-            result=handle(req)
-            if 'id' not in req or result is None:continue
-            ans={'jsonrpc':'2.0','id':req['id'],'result':result}
+            req = json.loads(line)
+            if not isinstance(req, dict):
+                raise ValueError('请求必须是 JSON 对象')
+            result = handle(req)
+            if 'id' not in req or result is None:
+                continue
+            ans = {'jsonrpc': '2.0', 'id': req['id'], 'result': result}
         except json.JSONDecodeError:
-            ans={'jsonrpc':'2.0','id':None,'error':{'code':-32700,'message':'JSON 解析失败'}}
+            ans = {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32700, 'message': 'JSON 解析失败'}}
         except Exception as exc:
-            ans={'jsonrpc':'2.0','id':req.get('id') if isinstance(req,dict) else None,'error':{'code':-32603,'message':str(exc)}}
-        sys.stdout.write(json.dumps(ans,ensure_ascii=False)+'\n');sys.stdout.flush()
-if __name__=='__main__':main()
+            ans = {'jsonrpc': '2.0', 'id': req.get('id') if isinstance(req, dict) else None, 'error': {'code': -32603, 'message': str(exc)}}
+        sys.stdout.write(json.dumps(ans, ensure_ascii=False) + '\n')
+        sys.stdout.flush()
+
+
+if __name__ == '__main__':
+    main()
