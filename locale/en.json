@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "W-BOT Lab chat intelligence",
+    "description": "Local-first chat analytics, visual boards, Bug/TODO kanban, stdio MCP server, and wbot-chat-intel skill bundle for DeepSeek Harness.",
+    "detail": "docs/DETAIL.md"
+  }
+}

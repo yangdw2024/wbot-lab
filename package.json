@@ -1,20 +1,53 @@
 {
   "name": "@yangdw2024/wbot-lab",
-  "version": "1.0.0",
-  "description": "W-BOT Hub: Open-Core local-first multi-source intelligence workbench with hybrid semantic search, briefings, kanban, task queue, desktop packaging and MCP",
+  "version": "1.0.1",
+  "description": "W-BOT Hub: Open-Core local-first multi-source intelligence workbench with hybrid semantic search, briefings, kanban, task queue, desktop packaging, MCP server, and native DSH skill bundle.",
   "license": "MIT",
-  "contentPolicy": {"class": "dual-use"},
-  "repository": {"type": "git", "url": "https://github.com/yangdw2024/wbot-lab.git"},
+  "author": "yangdw2024",
+  "contentPolicy": {
+    "class": "dual-use"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yangdw2024/wbot-lab.git"
+  },
   "homepage": "https://github.com/yangdw2024/wbot-lab#readme",
-  "bugs": {"url": "https://github.com/yangdw2024/wbot-lab/issues"},
-  "bin": {"wbot-lab": "bin/wbot.js", "wbot-hub": "bin/wbot.js"},
-  "engines": {"node": ">=18"},
-  "os": ["win32"],
+  "bugs": {
+    "url": "https://github.com/yangdw2024/wbot-lab/issues"
+  },
+  "icon": "./icon.svg",
+  "main": "./dsh-plugin.mjs",
+  "bin": {
+    "wbot-lab": "bin/wbot.js",
+    "wbot-hub": "bin/wbot.js",
+    "wbot-setup": "bin/wbot-setup.mjs"
+  },
+  "exports": {
+    ".": "./dsh-plugin.mjs",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "engines": {
+    "node": ">=18.18.0",
+    "dsh": ">=0.2.0-0 <0.3.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
   "files": [
+    "dsh-plugin.mjs",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json",
+    "docs/DETAIL.md",
+    "docs/WORKFLOW_GUIDE.md",
+    "skill",
     "bin",
     "scripts/generate_mock_data.py",
     "scripts/build_windows.py",
-    "docs/WORKFLOW_GUIDE.md",
+    "scripts/install.ps1",
     "*.py",
     "*.js",
     "*.html",
@@ -31,6 +64,20 @@
     "vendor/wechat_db_source/LICENSE",
     "vendor/wechat_db_source/SOURCE.md"
   ],
-  "keywords": ["wechat", "mcp-server", "analytics", "local-first", "windows", "dashboard"],
-  "publishConfig": {"access": "public"}
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis-plugin",
+    "agent-skill",
+    "wechat",
+    "mcp-server",
+    "analytics",
+    "local-first",
+    "windows",
+    "dashboard"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }

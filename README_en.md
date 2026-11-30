@@ -9,6 +9,17 @@
 > - **Non-invasive to WeChat**: only performs read-only snapshot copies and checksums of the local WeChat database and WAL, extracts read-only decryption keys from the already-logged-in WeChat process memory **without persisting the key to disk**, with no code injection, no automatic messaging, and no protocol-level packet capture.
 > - **Opt-in boundary**: MCP tools and optional AI summaries query only locally imported data by default; if connected to a cloud AI client or a remote LLM endpoint, search content follows your active query to the corresponding model service. See [DISCLOSURE](DISCLOSURE).
 
+
+## One-Click Download & Install
+
+| Method | Best For | Command / Link |
+|---|---|---|
+| **Windows Portable ZIP (Zero dependencies)** | Windows desktop users | Download `W-BOT-Hub-win64-portable.zip` from [GitHub Releases](https://github.com/yangdw2024/wbot-lab/releases/latest), unzip and launch |
+| **DeepSeek Harness (DSH) Native Bundle** | DSH users | `dsh plugin add @yangdw2024/wbot-lab` (or search `wbot-lab` in DSH plugin markets to mount `/wbot-chat-intel`) |
+| **Cross-Agent Skill Installer (Claude / Codex / Cursor / Antigravity)** | Multi-agent users | `npx -y --package=@yangdw2024/wbot-lab wbot-setup` |
+| **Windows No-Node Skill Installer** | No Node.js installed | `irm https://raw.githubusercontent.com/yangdw2024/wbot-lab/main/scripts/install.ps1 | iex` |
+| **npx CLI / stdio MCP Server** | CLI / MCP clients | `npx -y @yangdw2024/wbot-lab --data-dir D:\wbot-data --browser` or `npx -y @yangdw2024/wbot-lab mcp --data-dir D:\wbot-data` |
+
 ---
 
 ## Interface Preview

@@ -11,6 +11,17 @@ W-BOT Lab 允许你在本机安全、只读地导入已登录桌面端微信（4
 > - **不侵入微信运行逻辑**：只对微信本地数据库与 WAL 做只读快照复制与校验，从本机已登录微信进程内存中提取只读解密密钥且**不落盘保存密钥**，不注入代码、不自动发消息、不抓包逆向网络协议。
 > - **可选能力边界**：MCP 工具与可选 AI 总结默认仅查询本地已导入数据；若连接到云端 AI 客户端或自行配置远端 LLM 接口，检索内容将随你的主动查询发送给对应模型服务。详见 [DISCLOSURE](DISCLOSURE)。
 
+
+## 一键下载与安装
+
+| 使用方式 | 适用人群 | 一键操作 |
+|---|---|---|
+| **Windows 绿色便携版（免装 Python/Node，最简单）** | 普通 Windows 用户 | 前往 [GitHub Releases](https://github.com/yangdw2024/wbot-lab/releases/latest) 下载 `W-BOT-Hub-win64-portable.zip`，解压后双击运行 |
+| **DeepSeek Harness (DSH) 原生插件** | DSH 用户 | `dsh plugin add @yangdw2024/wbot-lab`（或在插件市场搜索 `wbot-lab` 一键安装，自动挂载 `/wbot-chat-intel` 技能） |
+| **跨 AI Agent 一键安装技能（Claude / Codex / Cursor / Antigravity）** | 多 Agent 开发者 | `npx -y --package=@yangdw2024/wbot-lab wbot-setup` |
+| **Windows 无 Node.js 一键装技能** | 无 Node 环境 | `irm https://raw.githubusercontent.com/yangdw2024/wbot-lab/main/scripts/install.ps1 | iex` |
+| **npx 启动 Web 看板 / MCP 服务** | CLI / MCP 用户 | `npx -y @yangdw2024/wbot-lab --data-dir D:\wbot-data --browser` 或 `npx -y @yangdw2024/wbot-lab mcp --data-dir D:\wbot-data` |
+
 ---
 
 ## 界面预览（Preview）
