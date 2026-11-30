@@ -93,7 +93,12 @@ function main(argv) {
   try { for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true }); }
   catch (error) { return fail('Cannot prepare the data directory: ' + error.message); }
   const env = {
-    ...process.env, ...dirs,
+    ...process.env,
+    WBOT_ORIG_USERPROFILE: process.env.WBOT_ORIG_USERPROFILE || process.env.USERPROFILE || '',
+    WBOT_ORIG_APPDATA: process.env.WBOT_ORIG_APPDATA || process.env.APPDATA || '',
+    WBOT_ORIG_LOCALAPPDATA: process.env.WBOT_ORIG_LOCALAPPDATA || process.env.LOCALAPPDATA || '',
+    WBOT_ORIG_TEMP: process.env.WBOT_ORIG_TEMP || process.env.TEMP || '',
+    ...dirs,
     WBOT_DATA_DIR: path.resolve(data),
     WBOT_GROUP: group,
     WBOT_CHATS: chats.length ? JSON.stringify(chats) : (process.env.WBOT_CHATS || ''),

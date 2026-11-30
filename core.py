@@ -221,6 +221,7 @@ def connect(db_path=DB_PATH):
     conn.row_factory = sqlite3.Row
     conn.executescript('''
     PRAGMA journal_mode=WAL;
+    PRAGMA temp_store=MEMORY;
     CREATE TABLE IF NOT EXISTS chats (
       chat_key TEXT PRIMARY KEY,
       display_name TEXT NOT NULL,

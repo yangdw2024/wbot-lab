@@ -47,6 +47,13 @@ from wechat_source import (
 ROOT = app_resource_root()
 MAX_BODY = 15 * 1024 * 1024
 SESSION_TOKEN = secrets.token_urlsafe(32)
+_ORIG_BROWSER_ENV = {
+    'USERPROFILE': os.environ.get('WBOT_ORIG_USERPROFILE') or os.environ.get('USERPROFILE', ''),
+    'APPDATA': os.environ.get('WBOT_ORIG_APPDATA') or os.environ.get('APPDATA', ''),
+    'LOCALAPPDATA': os.environ.get('WBOT_ORIG_LOCALAPPDATA') or os.environ.get('LOCALAPPDATA', ''),
+    'TEMP': os.environ.get('WBOT_ORIG_TEMP') or os.environ.get('TEMP', ''),
+    'TMP': os.environ.get('WBOT_ORIG_TEMP') or os.environ.get('TMP', ''),
+}
 
 
 def sync_target_group(group):
@@ -220,30 +227,161 @@ MONITOR = IntelligenceMonitor()
 TASK_QUEUE = TaskQueue()
 
 
-def open_isolated_browser(url):
-    """Launch an existing browser with its profile and cache in this project."""
-    from wechat_capture import RUNTIME
+def _clean_browser_env() -> dict:
+    """Restore clean host Windows profile/temp env and strip ALL PyInstaller paths/vars before launching Chrome/Edge."""
+    env = os.environ.copy()
+    for k, v in _ORIG_BROWSER_ENV.items():
+        if v:
+            env[k] = v
+    for k in list(env.keys()):
+        if k.startswith('_PYI_') or k in ('PYTHONHOME', 'PYTHONPATH', '_MEIPASS2', 'TCL_LIBRARY', 'TK_LIBRARY'):
+            env.pop(k, None)
+    meipass = getattr(sys, '_MEIPASS', '')
+    if meipass and 'PATH' in env:
+        meipass_norm = os.path.normcase(os.path.abspath(meipass))
+        parts = []
+        for p in env['PATH'].split(os.pathsep):
+            if not p:
+                continue
+            p_norm = os.path.normcase(os.path.abspath(p))
+            if p_norm == meipass_norm or p_norm.startswith(meipass_norm + os.sep):
+                continue
+            parts.append(p)
+        env['PATH'] = os.pathsep.join(parts)
+    return env
+
+
+def _focus_wbot_window_windows() -> None:
+    """Bring any visible or minimized W-BOT Hub browser window to the foreground on Windows."""
+    if sys.platform != 'win32':
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        found: list[int] = []
+
+        def cb(hwnd, _lp):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value
+                if 'W-BOT Hub' in title:
+                    is_standalone = ('Microsoft' not in title and 'Google Chrome' not in title)
+                    found.append((0 if is_standalone else 1, hwnd))
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(cb), 0)
+        if found:
+            found.sort(key=lambda item: item[0])
+            hwnd = found[0][1]
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            else:
+                user32.ShowWindow(hwnd, 5)  # SW_SHOW
+            rect = wintypes.RECT()
+            if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                w = rect.right - rect.left
+                h = rect.bottom - rect.top
+                if w < 1200 or h < 720:
+                    user32.MoveWindow(hwnd, 80, 40, 1380, 880, True)
+            user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+
+
+def _launch_browser_now(url: str) -> None:
+    """Launch Edge/Chrome in native desktop app mode (--app) with clean env, then size & focus window."""
+    import ctypes
+    import webbrowser
+    clean_env = _clean_browser_env()
+    local_app = clean_env.get('LOCALAPPDATA', '')
     candidates = [
-        Path(r'C:\Program Files\Google\Chrome\Application\chrome.exe'),
         Path(r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'),
         Path(r'C:\Program Files\Microsoft\Edge\Application\msedge.exe'),
+        Path(r'C:\Program Files\Google\Chrome\Application\chrome.exe'),
+        Path(r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe'),
     ]
-    browser = next((path for path in candidates if path.is_file()), None)
-    if browser is None:
-        print('未找到已安装的 Chrome 或 Edge，请自行打开本机地址。')
-        return
-    profile = RUNTIME / 'browser_profile'
-    cache = RUNTIME / 'browser_cache'
-    profile.mkdir(parents=True, exist_ok=True)
-    cache.mkdir(parents=True, exist_ok=True)
-    args = [str(browser), '--user-data-dir=' + str(profile), '--disk-cache-dir=' + str(cache),
-            '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-            '--disable-component-update', '--disable-sync', '--disable-extensions',
-            '--disable-crash-reporter', '--disable-breakpad', url]
+    if local_app:
+        candidates.append(Path(local_app) / 'Microsoft' / 'Edge' / 'Application' / 'msedge.exe')
+        candidates.append(Path(local_app) / 'Google' / 'Chrome' / 'Application' / 'chrome.exe')
+
+    meipass = getattr(sys, '_MEIPASS', '') if sys.platform == 'win32' else ''
+
+    for browser in candidates:
+        if not browser.is_file():
+            continue
+        try:
+            # Avoid custom --user-data-dir on non-system drives where Windows AppContainer ACL blocks renderer
+            args = [
+                str(browser), f'--app={url}', '--window-size=1380,880',
+                '--no-first-run', '--no-default-browser-check',
+            ]
+            si = None
+            if sys.platform == 'win32':
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = 1  # SW_SHOWNORMAL
+                if meipass:
+                    try:
+                        ctypes.windll.kernel32.SetDllDirectoryW(None)
+                    except Exception:
+                        pass
+            try:
+                proc = subprocess.Popen(
+                    args, cwd=str(browser.parent), env=clean_env,
+                    startupinfo=si,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            finally:
+                if meipass:
+                    try:
+                        ctypes.windll.kernel32.SetDllDirectoryW(meipass)
+                    except Exception:
+                        pass
+            time.sleep(1.5)
+            rc = proc.poll()
+            if rc is None or rc == 0:
+                for _ in range(8):
+                    time.sleep(0.35)
+                    _focus_wbot_window_windows()
+                return
+            print(f'浏览器 {browser.name} 异常退出 (code={rc})，尝试下一个浏览器…', flush=True)
+        except OSError as exc:
+            print(f'启动 {browser.name} 失败：', exc, flush=True)
+
     try:
-        subprocess.Popen(args, cwd=str(ROOT), env=os.environ.copy())
-    except OSError as exc:
-        print('启动浏览器失败，请自行打开本机地址：', exc)
+        if sys.platform == 'win32' and hasattr(os, 'startfile'):
+            os.startfile(url)
+            time.sleep(1.5)
+            _focus_wbot_window_windows()
+            return
+        webbrowser.open(url, new=1)
+    except Exception as exc:
+        print('启动浏览器失败，请手动打开本机地址：', url, exc, flush=True)
+
+
+def open_isolated_browser(url):
+    """Wait until local HTTP server is accepting connections, then open the browser window."""
+    import socket
+    parsed = urlparse(url)
+    host = parsed.hostname or '127.0.0.1'
+    port = parsed.port or 8765
+
+    def _wait_and_open():
+        for _ in range(30):
+            try:
+                with socket.create_connection((host, port), timeout=0.25):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        _launch_browser_now(url)
+
+    threading.Thread(target=_wait_and_open, name='wbot-open-browser', daemon=True).start()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -483,6 +621,20 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 if db is not None:
                     db.close()
+        if p.path == '/favicon.ico':
+            svg = (
+                b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+                b'<rect width="64" height="64" rx="16" fill="#bdf25a"/>'
+                b'<text x="32" y="45" text-anchor="middle" font-family="Arial,sans-serif" '
+                b'font-size="38" font-weight="900" fill="#101e36">W</text></svg>'
+            )
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/svg+xml')
+            self._security_headers()
+            self.send_header('Content-Length', str(len(svg)))
+            self.end_headers()
+            self.wfile.write(svg)
+            return
         static = {
             '/': ('index.html', 'text/html'),
             '/style.css': ('style.css', 'text/css'),
@@ -718,8 +870,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    from wechat_capture import prepare_runtime
-    prepare_runtime()
+    from core import DATA_ROOT
+    (DATA_ROOT / 'runtime' / 'tmp').mkdir(parents=True, exist_ok=True)
     host = '127.0.0.1'
     try:
         port = int(os.environ.get('WBOT_PORT', '8765'))
@@ -732,11 +884,12 @@ def main():
     try:
         server = ThreadingHTTPServer((host, port), Handler)
     except OSError as exc:
-        print('所选端口可能被占用：', exc)
+        print('所选端口可能被占用：', exc, flush=True)
         sys.exit(1)
-    print(f'\nW-BOT Hub v1.0.0 已启动：http://127.0.0.1:{port}')
-    print(f'当前报告时区：{get_report_timezone()}')
-    print('请在浏览器打开上面的本机地址；按 Ctrl+C 退出。\n')
+    print(f'\nW-BOT Hub v1.0.0 已启动：http://127.0.0.1:{port}', flush=True)
+    print(f'数据目录：{DATA_ROOT}', flush=True)
+    print(f'当前报告时区：{get_report_timezone()}', flush=True)
+    print('正在自动打开桌面应用窗口；按 Ctrl+C 退出。\n', flush=True)
     log_event('server_started', component='http', port=port, timezone=get_report_timezone())
     AUTO_REPORTS.start()
     MONITOR.start()

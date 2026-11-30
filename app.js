@@ -1048,7 +1048,7 @@ $('adapterFile').addEventListener('change', async e => {
 });
 $('exportJson').addEventListener('click', exportData);
 $('file').addEventListener('change', e => importFile(e.target.files[0]));
-$('demoButton').addEventListener('click', async () => {
+async function loadDemoData() {
   try {
     const r = await post('/api/demo', {});
     toast(`演示数据已导入 ${r.added} 条，去重 ${r.duplicates} 条`);
@@ -1057,7 +1057,8 @@ $('demoButton').addEventListener('click', async () => {
   } catch (e) {
     toast(e.message, true);
   }
-});
+}
+$('demoButton').addEventListener('click', loadDemoData);
 $('captureStart').addEventListener('click', startCapture);
 $('captureSave').addEventListener('click', saveCapture);
 $('wechatGroup').addEventListener('change', loadWechatSummary);
@@ -1111,7 +1112,7 @@ $('notesList').addEventListener('click', async e => {
   }
 });
 $('onboardingDismiss').addEventListener('click', () => { state.onboardingDismissed = true; $('onboardingBanner').hidden = true; });
-$('onbDemoBtn').addEventListener('click', () => $('demoButton').click?.() || post('/api/demo', {}).then(r => { toast(`演示数据已导入 ${r.added} 条`); return refresh(); }));
+$('onbDemoBtn').addEventListener('click', loadDemoData);
 $('onbImportBtn').addEventListener('click', () => view('import'));
 $('onbMonitorBtn').addEventListener('click', () => view('monitor'));
 $('opsRefreshBtn').addEventListener('click', loadOpsView);

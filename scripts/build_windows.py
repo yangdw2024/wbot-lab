@@ -137,6 +137,15 @@ def build_bundle(out_dir: Path, *, onefile: bool = False) -> dict:
     if not exe_path.is_file():
         raise RuntimeError(f'Expected executable not found: {exe_path}')
 
+    # Write portable.flag and one-click launcher directly alongside W-BOT-Hub.exe so direct double-click works out of the box
+    bundle_dir = exe_path.parent
+    (bundle_dir / 'portable.flag').write_text(
+        'Store wbot-data alongside W-BOT-Hub.exe when this file exists.\n', encoding='utf-8'
+    )
+    (bundle_dir / 'Start-WBOT-Hub.bat').write_text(
+        '@echo off\r\ncd /d "%~dp0"\r\nstart "" "%~dp0W-BOT-Hub.exe" --watch\r\n', encoding='utf-8'
+    )
+
     # Package portable zip with SHA256SUMS.txt for GitHub Releases distribution
     zip_path = out_dir / 'W-BOT-Hub-win64-portable.zip'
     if zip_path.exists():
@@ -144,16 +153,13 @@ def build_bundle(out_dir: Path, *, onefile: bool = False) -> dict:
     with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
         if onefile:
             zf.write(exe_path, 'W-BOT-Hub/W-BOT-Hub.exe')
+            zf.write(bundle_dir / 'portable.flag', 'W-BOT-Hub/portable.flag')
+            zf.write(bundle_dir / 'Start-WBOT-Hub.bat', 'W-BOT-Hub/Start-WBOT-Hub.bat')
         else:
             bundle_root = dist_dir / 'W-BOT-Hub'
             for item in sorted(bundle_root.rglob('*')):
                 if item.is_file():
                     zf.write(item, f'W-BOT-Hub/{item.relative_to(bundle_root).as_posix()}')
-        zf.writestr('W-BOT-Hub/portable.flag', 'Store wbot-data alongside W-BOT-Hub.exe when this file exists.\n')
-        zf.writestr(
-            'W-BOT-Hub/Start-WBOT-Hub.bat',
-            '@echo off\r\nstart "" "%~dp0W-BOT-Hub.exe" --watch\r\n',
-        )
 
     sha = _sha256(zip_path)
     (out_dir / 'SHA256SUMS.txt').write_text(f'{sha}  {zip_path.name}\n', encoding='utf-8')
