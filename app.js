@@ -11,6 +11,13 @@ let state = {
   searchLimit: 50,
   autoEnabled: true,
   session: null,
+  aiConfig: null,
+  customAgents: [],
+  lastAiSummary: null,
+  lastBriefing: null,
+  lastDaily: null,
+  lastMember: null,
+  lastMemberPortrait: null,
 };
 let csrfToken = '';
 const $ = id => document.getElementById(id);
@@ -148,6 +155,7 @@ async function loadDaily() {
     const day = $('daySelect').value;
     if (!day) { $('dailyContent').innerHTML = empty('请先导入记录并选择日期'); return; }
     const d = await api('/api/daily', { group: state.group, day });
+    state.lastDaily = d;
     $('dailyContent').innerHTML = `<div class="cardrow"><div class="smcard"><label>当日消息量</label><strong>${num(d.total)}</strong></div><div class="smcard"><label>参与人数</label><strong>${num(d.members)}</strong></div><div class="smcard"><label>命中话题类别</label><strong>${d.topics.length}</strong></div></div><article class="panel"><div class="panelhead"><h3>${esc(day)} / 讨论简报</h3><span>${esc(state.group || '全部会话')} · ${esc(d.timezone || '')}</span></div><p class="reportintro">本日报基于导入消息生成，话题按照固定关键词规则命中，所有引用均带原始消息编号。统计描述不代表事实验证或人物判断。</p>${d.topics.length ? d.topics.map(t => `<div class="reporttopic"><b>${esc(t.topic)}　<span class="chip">${t.count} 条命中</span></b>${t.examples.map(evidence).join('')}</div>`).join('') : '<p class="muted">当日无关键词命中。可在原文检索中查看完整消息。</p>'}</article><article class="panel"><div class="panelhead"><h3>当日成员发言 TOP 10</h3><span>消息条数</span></div>${d.top_members.map((m, i) => `<div class="rankmini"><span>${i + 1}</span><b>${esc(m.name)}</b><span></span><strong class="minicount">${m.count}</strong></div>`).join('') || empty('该日无消息')}</article>`;
   } catch (e) {
     $('dailyContent').innerHTML = empty(e.message);
@@ -159,6 +167,7 @@ async function loadMember() {
     const member = $('memberSelect').value;
     if (!member) { $('memberContent').innerHTML = empty('请先导入消息'); return; }
     const d = await api('/api/member', { group: state.group, member });
+    state.lastMember = d;
     $('memberContent').innerHTML = `<div class="cardrow"><div class="smcard"><label>发言量</label><strong>${num(d.count)}</strong></div><div class="smcard"><label>占会话消息</label><strong>${d.share}%</strong></div><div class="smcard"><label>活跃天数</label><strong>${d.active_days}</strong></div></div><div class="twocol"><article class="panel"><div class="panelhead"><h3>${esc(member)} / 发言趋势</h3><span>按日</span></div><div class="bars">${bars(d.daily)}</div></article><article class="panel"><div class="panelhead"><h3>关注话题 · 关键词匹配</h3><span>非性格测评</span></div><div class="topics">${topicsHTML(d.topics)}</div></article></div><article class="panel"><div class="panelhead"><h3>最近原文片段</h3><span>可审计的消息编号</span></div>${d.recent.map(m => evidence({ ...m, sender: member })).join('') || empty('暂无发言')}</article>`;
   } catch (e) {
     $('memberContent').innerHTML = empty(e.message);
@@ -336,6 +345,7 @@ function renderCitedHtml(text) {
 }
 
 function renderBriefingDetail(b) {
+  state.lastBriefing = b;
   const start = b.start || b.start_date || '';
   const end = b.end_exclusive || b.end_date || '';
   const periodRange = end ? `${start} ~ ${end}` : start;
@@ -344,6 +354,7 @@ function renderBriefingDetail(b) {
 
 async function loadAskView() {
   try {
+    await loadAiConfig(true);
     const res = await api('/api/briefings', { limit: 8 });
     const items = res.briefings || [];
     state.briefings = items;
@@ -365,7 +376,7 @@ async function runAskHub() {
   $('askBtn').disabled = true;
   $('askOutput').innerHTML = '<p class="muted">正在跨源检索并汇总证据…</p>';
   try {
-    const res = await post('/api/ask', { question: q, group: state.group, chat_type: state.chatType });
+    const res = await post('/api/ask', { question: q, group: state.group, chat_type: state.chatType, allow_remote: true });
     const ev = (res.evidence || []).map(e => `<div class="resultrow"><div class="resultmeta"><span>#${e.id} · ${esc(e.ts)} · <b>${esc(e.sender)}</b> · ${esc(e.group_name)}</span><button class="plainlink" data-ctx-id="${e.id}">上下文 ↗</button></div><div class="resultbody">${esc(e.content)}</div></div>`).join('');
     $('askOutput').innerHTML = `<div class="notice">模式：${esc(res.mode)} · 有效引用 ${res.cited_ids.length} 条（点击 [#ID] 可直接回查原文上下文）</div><pre class="ai-output">${renderCitedHtml(res.answer)}</pre>${ev}`;
   } catch (e) {
@@ -383,6 +394,9 @@ async function runBriefing() {
       period: $('briefingPeriod').value,
       anchor: $('briefingAnchor').value,
       group: state.group,
+      use_llm: !!($('briefingUseLlm')?.checked && state.aiConfig?.configured),
+      allow_remote: !!state.aiConfig?.allow_remote,
+      agent_id: $('briefingAgentSelect')?.value || 'analyst',
     });
     $('briefingOutput').dataset.loaded = '1';
     $('briefingOutput').innerHTML = renderBriefingDetail(res);
@@ -611,24 +625,165 @@ async function loadPeriodReport() {
   }
 }
 
+function renderAiConfigState(cfg) {
+  state.aiConfig = cfg;
+  const agents = cfg.agents || [];
+  state.customAgents = agents.filter(a => !a.builtin);
+  for (const selId of ['aiAgentSelect', 'briefingAgentSelect', 'memberAgentSelect']) {
+    const sel = $(selId);
+    if (!sel) continue;
+    const prev = sel.value;
+    sel.innerHTML = agents.map(a => `<option value="${esc(a.id)}">${esc(a.name)}${a.builtin ? '' : '（自定义）'}</option>`).join('');
+    if (prev && agents.some(a => a.id === prev)) sel.value = prev;
+    else if (selId === 'memberAgentSelect' && agents.some(a => a.id === 'portrait_profiler')) sel.value = 'portrait_profiler';
+  }
+  const badge = $('aiEngineBadge');
+  const chip = $('aiConfigStatusChip');
+  const label = cfg.configured
+    ? `${cfg.provider === 'codex_cli' ? 'Codex CLI' : (cfg.provider === 'claude_cli' ? 'Claude CLI' : cfg.model)} · 已就绪`
+    : '未配置 AI（可点右侧一键连接）';
+  if (badge) {
+    badge.textContent = label;
+    badge.className = 'chip ' + (cfg.configured ? 'tier-official' : 'tier-community');
+  }
+  if (chip) {
+    chip.textContent = label;
+    chip.className = 'chip ' + (cfg.configured ? 'tier-official' : 'tier-community');
+  }
+  if ($('aiCfgProvider') && cfg.provider) $('aiCfgProvider').value = cfg.provider;
+  if ($('aiCfgUrl') && cfg.base_url !== undefined) $('aiCfgUrl').value = cfg.base_url || '';
+  if ($('aiCfgModel') && cfg.model !== undefined) $('aiCfgModel').value = cfg.model || '';
+  if ($('aiCfgKey') && cfg.has_api_key && !$('aiCfgKey').value) $('aiCfgKey').placeholder = '已保存本地密钥（留空保持不变）';
+  if ($('aiCfgAllowRemote')) $('aiCfgAllowRemote').checked = !!cfg.allow_remote;
+  if ($('aiAllowRemote') && cfg.allow_remote) $('aiAllowRemote').checked = true;
+  if ($('customAgentsList')) {
+    $('customAgentsList').innerHTML = state.customAgents.length
+      ? state.customAgents.map(a => `<div class="chat-chip"><span>${esc(a.name)}</span><button type="button" class="plainlink" data-del-agent="${esc(a.id)}">删除</button></div>`).join('')
+      : '<span class="muted">暂无自定义 Agent，可在上方填写名称与提示词添加</span>';
+  }
+}
+
+async function loadAiConfig(detect = false) {
+  try {
+    const cfg = await api('/api/ai/config', detect ? { detect: '1' } : {});
+    renderAiConfigState(cfg);
+    if (detect && cfg.detected && $('aiDetectedList')) {
+      const chips = [];
+      for (const c of (cfg.detected.clis || [])) {
+        if (c.available) {
+          const m0 = (c.models && c.models[0]) || '';
+          chips.push(`<button type="button" class="detected-pill" data-ai-preset="cli" data-provider="${esc(c.provider)}" data-model="${esc(m0)}">检测到 ${esc(c.name)}${m0 ? ' (' + esc(m0) + ')' : ''} · 一键使用</button>`);
+        }
+      }
+      for (const lp of (cfg.detected.local_ports || [])) {
+        if (lp.listening) {
+          const model = (lp.models && lp.models[0]) || '';
+          chips.push(`<button type="button" class="detected-pill" data-ai-preset="api" data-url="${esc(lp.base_url)}" data-model="${esc(model)}">检测到 ${esc(lp.name)}${model ? ' (' + esc(model) + ')' : ''} · 一键填入</button>`);
+        }
+      }
+      $('aiDetectedList').innerHTML = chips.length
+        ? chips.join('')
+        : '<span class="muted">未扫描到运行中的本机模型端口，可手动填写 OpenAI 兼容接口或使用“复制给原生 AI”。</span>';
+    }
+  } catch (_) {}
+}
+
+async function exportReportArtifact({ title, markdown, group, period, anchor, format }) {
+  try {
+    const payload = markdown
+      ? { title, markdown, format }
+      : { group, period, anchor, format };
+    const res = await post('/api/reports/export-file', payload);
+    const mime = format === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8';
+    const blob = new Blob([res.content], { type: mime });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = res.filename;
+    a.click?.();
+    toast(`已导出 ${res.filename}（同时保存至 ${res.dir}）`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
 async function runAiSummary() {
   const group = $('reportGroup').value.trim();
   const start = $('aiStartDate').value;
   const end = $('aiEndDate').value;
   if (!group || !start || !end) { toast('请填写目标会话与总结起止日期', true); return; }
   $('aiSummarizeBtn').disabled = true;
-  $('aiResult').innerHTML = '<p class="muted">正在调用已配置的语义模型生成带证据总结…</p>';
+  $('aiResult').innerHTML = '<p class="muted">正在调用 AI Agent 生成带证据总结…</p>';
   try {
     const res = await post('/api/ai/summarize', {
       group, start, end,
       focus: $('aiFocus').value.trim(),
+      agent_id: $('aiAgentSelect')?.value || 'analyst',
       allow_remote: $('aiAllowRemote').checked,
     });
-    $('aiResult').innerHTML = `<div class="notice">模型：${esc(res.model)} · 分析 ${num(res.input_messages)} 条消息 · 有效引用 ${res.cited_ids.length} 条${res.unverified_citations.length ? ' · 警告存在未核验引用 #' + res.unverified_citations.join(', #') : ''}</div><pre class="ai-output">${esc(res.summary)}</pre>`;
+    state.lastAiSummary = { title: `${res.group} · 区间总结 (${res.start} ~ ${res.end_exclusive})`, markdown: res.summary };
+    $('aiResult').innerHTML = `<div class="notice">Agent：${esc(res.agent || '')} · 模型：${esc(res.model)} · 分析 ${num(res.input_messages)} 条消息 · 有效引用 ${res.cited_ids.length} 条${res.unverified_citations.length ? ' · 警告未核验引用 #' + res.unverified_citations.join(', #') : ''}</div><pre class="ai-output">${renderCitedHtml(res.summary)}</pre>`;
   } catch (e) {
     $('aiResult').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
   } finally {
     $('aiSummarizeBtn').disabled = false;
+  }
+}
+
+async function runAiPeriodSummary() {
+  const group = $('reportGroup').value.trim();
+  const period = $('reportPeriod').value;
+  const anchor = $('reportAnchor').value;
+  $('aiPeriodBtn').disabled = true;
+  $('aiResult').innerHTML = '<p class="muted">正在调用所选 AI Agent 生成周期深度总结，请稍候…</p>';
+  try {
+    const res = await post('/api/ai/period-summary', {
+      group, period, anchor,
+      focus: $('aiFocus').value.trim(),
+      agent_id: $('aiAgentSelect')?.value || 'analyst',
+      allow_remote: $('aiAllowRemote').checked,
+    });
+    state.lastAiSummary = { title: `${res.group} · ${res.period} 深度总结 (${res.start})`, markdown: res.summary };
+    $('aiResult').innerHTML = `<div class="notice">Agent：${esc(res.agent)} · 模型：${esc(res.model)} · 抽样 ${num(res.input_messages)}/${num(res.total_in_range)} 条 · 有效引用 ${res.cited_ids.length} 条</div><pre class="ai-output">${renderCitedHtml(res.summary)}</pre>`;
+  } catch (e) {
+    $('aiResult').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+  } finally {
+    $('aiPeriodBtn').disabled = false;
+  }
+}
+
+async function runMemberPortrait() {
+  const member = $('memberSelect').value;
+  if (!member) { toast('请先选择成员', true); return; }
+  $('memberPortraitBtn').disabled = true;
+  $('memberPortraitOutput').innerHTML = '<p class="muted">正在基于该成员发言生成 AI 深度肖像…</p>';
+  try {
+    const res = await post('/api/ai/member-portrait', {
+      group: state.group, member,
+      focus: $('memberPortraitFocus')?.value.trim() || '',
+      agent_id: $('memberAgentSelect')?.value || 'portrait_profiler',
+      allow_remote: true,
+    });
+    state.lastMemberPortrait = { title: `${res.group} · 成员肖像「${res.member}」`, markdown: res.portrait };
+    $('memberPortraitOutput').innerHTML = `<div class="notice">Agent：${esc(res.agent)} · 模型：${esc(res.model)} · 采样 ${num(res.input_messages)} 条 · 有效引用 ${res.cited_ids.length} 条</div><pre class="ai-output">${renderCitedHtml(res.portrait)}</pre>`;
+  } catch (e) {
+    $('memberPortraitOutput').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+  } finally {
+    $('memberPortraitBtn').disabled = false;
+  }
+}
+
+async function openPromptBundleModal(opts) {
+  try {
+    const res = await post('/api/ai/prompt-bundle', opts);
+    let copied = false;
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(res.prompt_text); copied = true; } catch (_) {}
+    }
+    $('contextTitle').textContent = `原生 AI 控制台提示词包 · ${res.label} (${res.message_count} 条)`;
+    $('contextBody').innerHTML = `<div class="notice">${copied ? '已自动复制到剪贴板！可直接粘贴进 DSH / Codex / ChatGPT / Claude 原生对话。' : '请复制下方完整提示词与原文证据，粘贴到原生 AI 控制台：'}</div><pre class="ai-output">${esc(res.prompt_text)}</pre>`;
+    $('contextModal').hidden = false;
+  } catch (e) {
+    toast(e.message, true);
   }
 }
 
@@ -713,7 +868,7 @@ async function pollReports(id) {
     if (j.status === 'error') { $('reportBatchStatus').textContent = '生成失败：' + j.error; return; }
     if (j.status === 'ready') {
       const c = j.result.counts;
-      $('reportBatchStatus').textContent = `已生成日报 ${c.day}、周报 ${c.week}、月报 ${c.month}、年报 ${c.year}；目录：${j.result.path}`;
+      $('reportBatchStatus').innerHTML = `<div class="notice"><span>已生成日报 ${c.day}、周报 ${c.week}、月报 ${c.month}、年报 ${c.year}；目录：<code>${esc(j.result.path)}</code></span><button type="button" class="secondary" data-open-path="${esc(j.result.path)}">打开报告文件夹</button></div>`;
     }
   } catch (e) {
     $('reportBatch').disabled = false;
@@ -1136,7 +1291,164 @@ $('historySync').addEventListener('click', startHistory);
 $('reportGenerate').addEventListener('click', loadPeriodReport);
 $('reportBatch').addEventListener('click', startReports);
 $('printPeriod').addEventListener('click', () => window.print());
+$('exportPeriodMd').addEventListener('click', () => exportReportArtifact({ group: $('reportGroup').value.trim(), period: $('reportPeriod').value, anchor: $('reportAnchor').value, format: 'md' }));
+$('exportPeriodHtml').addEventListener('click', () => exportReportArtifact({ group: $('reportGroup').value.trim(), period: $('reportPeriod').value, anchor: $('reportAnchor').value, format: 'html' }));
+$('reportBatchStatus').addEventListener('click', async e => {
+  const b = e.target.closest('[data-open-path]');
+  if (b) { try { await post('/api/open-path', { path: b.dataset.openPath }); } catch (err) { toast(err.message, true); } }
+});
 $('aiSummarizeBtn').addEventListener('click', runAiSummary);
+$('aiPeriodBtn').addEventListener('click', runAiPeriodSummary);
+$('aiCopyPromptBtn').addEventListener('click', () => openPromptBundleModal({
+  group: $('reportGroup').value.trim(), period: $('reportPeriod').value, anchor: $('reportAnchor').value,
+  agent_id: $('aiAgentSelect')?.value || 'analyst', focus: $('aiFocus')?.value.trim() || '',
+}));
+$('aiExportMdBtn').addEventListener('click', () => {
+  if (!state.lastAiSummary) { toast('请先点击“AI 生成当前周期总结”', true); return; }
+  exportReportArtifact({ ...state.lastAiSummary, format: 'md' });
+});
+$('aiExportHtmlBtn').addEventListener('click', () => {
+  if (!state.lastAiSummary) { toast('请先点击“AI 生成当前周期总结”', true); return; }
+  exportReportArtifact({ ...state.lastAiSummary, format: 'html' });
+});
+$('aiResult').addEventListener('click', e => { const b = e.target.closest('[data-ctx-id]'); if (b) openContext(b.dataset.ctxId); });
+$('openAiConfigBtn').addEventListener('click', () => { view('ask'); $('aiConfigPanel')?.scrollIntoView?.({ behavior: 'smooth' }); });
+$('briefingExportMdBtn').addEventListener('click', () => {
+  if (!state.lastBriefing) { toast('请先生成或选择一份简报', true); return; }
+  exportReportArtifact({ title: `跨源情报简报_${state.lastBriefing.start || state.lastBriefing.start_date || ''}`, markdown: state.lastBriefing.summary, format: 'md' });
+});
+$('briefingExportHtmlBtn').addEventListener('click', () => {
+  if (!state.lastBriefing) { toast('请先生成或选择一份简报', true); return; }
+  exportReportArtifact({ title: `跨源情报简报_${state.lastBriefing.start || state.lastBriefing.start_date || ''}`, markdown: state.lastBriefing.summary, format: 'html' });
+});
+$('aiDetectedList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-ai-preset]');
+  if (!b) return;
+  if (b.dataset.aiPreset === 'cli') {
+    $('aiCfgProvider').value = b.dataset.provider;
+    $('aiCfgAllowRemote').checked = true;
+    const patch = { provider: b.dataset.provider, allow_remote: true };
+    if (b.dataset.model) {
+      patch.model = b.dataset.model;
+      $('aiCfgModel').value = b.dataset.model;
+    }
+    const saved = await post('/api/ai/config', patch);
+    renderAiConfigState(saved);
+    toast(`已一键切换至 ${b.dataset.provider}${b.dataset.model ? ' (' + b.dataset.model + ')' : ''} 并保存`);
+  } else {
+    $('aiCfgProvider').value = 'openai_api';
+    $('aiCfgUrl').value = b.dataset.url || '';
+    if (b.dataset.model) $('aiCfgModel').value = b.dataset.model;
+    toast('已填入本地接口地址，请确认模型名后点击“保存 AI 配置”');
+  }
+});
+$('aiCfgSaveBtn').addEventListener('click', async () => {
+  try {
+    const patch = {
+      provider: $('aiCfgProvider').value,
+      base_url: $('aiCfgUrl').value.trim(),
+      model: $('aiCfgModel').value.trim(),
+      allow_remote: $('aiCfgAllowRemote').checked,
+    };
+    const k = $('aiCfgKey').value.trim();
+    if (k) patch.api_key = k;
+    const saved = await post('/api/ai/config', patch);
+    renderAiConfigState(saved);
+    toast('AI 引擎配置已保存');
+  } catch (e) { toast(e.message, true); }
+});
+$('aiCfgTestBtn').addEventListener('click', async () => {
+  $('aiCfgTestBtn').disabled = true;
+  $('aiCfgTestOut').textContent = '正在测试 AI 模型连通性…';
+  try {
+    const r = await post('/api/ai/test', { allow_remote: true });
+    $('aiCfgTestOut').textContent = `连通成功（${r.provider} · ${r.model}）：${r.reply}`;
+    toast('AI 引擎测试通过');
+  } catch (e) {
+    $('aiCfgTestOut').textContent = '测试失败：' + e.message;
+    toast(e.message, true);
+  } finally {
+    $('aiCfgTestBtn').disabled = false;
+  }
+});
+$('customAgentAddBtn').addEventListener('click', async () => {
+  const name = $('customAgentName').value.trim();
+  const system_prompt = $('customAgentPrompt').value.trim();
+  if (!name || !system_prompt) { toast('请填写自定义 Agent 名称和提示词', true); return; }
+  try {
+    const next = [...(state.customAgents || []), { name, system_prompt }];
+    const saved = await post('/api/ai/config', { custom_agents: next });
+    $('customAgentName').value = '';
+    $('customAgentPrompt').value = '';
+    renderAiConfigState(saved);
+    toast(`已添加自定义 Agent「${name}」`);
+  } catch (e) { toast(e.message, true); }
+});
+$('customAgentsList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-del-agent]');
+  if (!b) return;
+  try {
+    const next = (state.customAgents || []).filter(a => a.id !== b.dataset.delAgent);
+    const saved = await post('/api/ai/config', { custom_agents: next });
+    renderAiConfigState(saved);
+    toast('自定义 Agent 已删除');
+  } catch (e) { toast(e.message, true); }
+});
+$('dailyExportMdBtn').addEventListener('click', () => {
+  if (!state.lastDaily) { toast('当前日期暂无日报数据', true); return; }
+  const d = state.lastDaily;
+  const md = [
+    `# ${d.group || '全部会话'} · ${d.day} 每日讨论简报`,
+    `- 总消息：${d.total} 条 · 参与成员：${d.members} 人 · 时区：${d.timezone}`,
+    '',
+    '## 讨论话题',
+    ...(d.topics || []).flatMap(t => [`### ${t.topic} (${t.count})`, ...(t.examples || []).map(x => `- [#${x.id}] ${x.ts} ${x.sender}：${x.content}`), '']),
+    '## 当日成员 TOP 10',
+    ...(d.top_members || []).map((m, i) => `${i + 1}. ${m.name}：${m.count} 条`),
+  ].join('\n');
+  exportReportArtifact({ title: `${d.group || '全部会话'}_日报_${d.day}`, markdown: md, format: 'md' });
+});
+$('dailyExportHtmlBtn').addEventListener('click', () => {
+  if (!state.lastDaily) { toast('当前日期暂无日报数据', true); return; }
+  const d = state.lastDaily;
+  const md = [
+    `# ${d.group || '全部会话'} · ${d.day} 每日讨论简报`,
+    `- 总消息：${d.total} 条 · 参与成员：${d.members} 人 · 时区：${d.timezone}`,
+    '',
+    '## 讨论话题',
+    ...(d.topics || []).flatMap(t => [`### ${t.topic} (${t.count})`, ...(t.examples || []).map(x => `- [#${x.id}] ${x.ts} ${x.sender}：${x.content}`), '']),
+    '## 当日成员 TOP 10',
+    ...(d.top_members || []).map((m, i) => `${i + 1}. ${m.name}：${m.count} 条`),
+  ].join('\n');
+  exportReportArtifact({ title: `${d.group || '全部会话'}_日报_${d.day}`, markdown: md, format: 'html' });
+});
+$('memberPortraitBtn').addEventListener('click', runMemberPortrait);
+$('memberPortraitOutput').addEventListener('click', e => { const b = e.target.closest('[data-ctx-id]'); if (b) openContext(b.dataset.ctxId); });
+$('memberCopyPromptBtn').addEventListener('click', () => {
+  const member = $('memberSelect').value;
+  if (!member) { toast('请先选择成员', true); return; }
+  return openPromptBundleModal({
+    group: state.group, member,
+    agent_id: $('memberAgentSelect')?.value || 'portrait_profiler',
+    focus: $('memberPortraitFocus')?.value.trim() || '',
+  });
+});
+$('memberExportMdBtn').addEventListener('click', () => {
+  const member = $('memberSelect').value;
+  if (!member || !state.lastMember) { toast('请先选择成员', true); return; }
+  const md = state.lastMemberPortrait
+    ? state.lastMemberPortrait.markdown
+    : `# 成员行为画像：${member}\n- 发言量：${state.lastMember.count} 条（占比 ${state.lastMember.share}%，活跃 ${state.lastMember.active_days} 天）\n\n## 最近发言\n` + (state.lastMember.recent || []).map(x => `- [#${x.id}] ${x.ts}：${x.content}`).join('\n');
+  exportReportArtifact({ title: `成员画像_${member}`, markdown: md, format: 'md' });
+});
+$('memberExportHtmlBtn').addEventListener('click', () => {
+  const member = $('memberSelect').value;
+  if (!member || !state.lastMember) { toast('请先选择成员', true); return; }
+  const md = state.lastMemberPortrait
+    ? state.lastMemberPortrait.markdown
+    : `# 成员行为画像：${member}\n- 发言量：${state.lastMember.count} 条（占比 ${state.lastMember.share}%，活跃 ${state.lastMember.active_days} 天）\n\n## 最近发言\n` + (state.lastMember.recent || []).map(x => `- [#${x.id}] ${x.ts}：${x.content}`).join('\n');
+  exportReportArtifact({ title: `成员画像_${member}`, markdown: md, format: 'html' });
+});
 $('rankRows').addEventListener('click', e => {
   const btn = e.target.closest('[data-member]');
   if (btn) { $('memberSelect').value = btn.dataset.member; view('member'); }
@@ -1271,21 +1583,34 @@ async function quickWatchChat(chatName) {
 
 async function init() {
   try {
-    const session = await api('/api/session');
+    let session = null;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        session = await api('/api/session');
+        break;
+      } catch (err) {
+        if (attempt >= 7) throw err;
+        await new Promise(r => setTimeout(r, 350));
+      }
+    }
     state.session = session;
     csrfToken = session.token;
+    if (session.gui_settings) renderWxConnState(session.gui_settings);
     if (session.timezone) $('tzBadge').textContent = 'TZ: ' + session.timezone;
-    if (session.llm && session.llm.configured) $('aiPanel').hidden = false;
+    if (session.llm) renderAiConfigState(session.llm);
     if (session.group) {
       $('reportGroup').value = session.group;
       $('wechatGroup').value = session.group;
     }
-    await refresh();
-    await loadWechatSummary();
-    if ($('reportGroup').value) await loadPeriodReport();
-    await loadAutoStatus();
-    await loadGuiSettings(false);
-    await pollAlertsBadge();
+    await Promise.all([
+      refresh(),
+      loadWechatSummary(),
+      loadAutoStatus(),
+      pollAlertsBadge(),
+    ]);
+    if ($('reportGroup').value) {
+      loadPeriodReport();
+    }
     connectEventStream();
     if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {
       navigator.serviceWorker.register('/sw.js').catch(() => {});

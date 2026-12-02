@@ -3,7 +3,7 @@ import json
 import os
 import sys
 
-from ai_summary import ask_hub
+from ai_summary import ask_hub, generate_member_portrait
 from briefing import generate_briefing
 from core import (
     connect, daily_report, extract_action_items, get_chat_context,
@@ -204,14 +204,15 @@ BASE_TOOLS = [
     },
     {
         'name': 'generate_briefing',
-        'description': '生成每日或每周跨信息源汇总简报（聚合群聊、个人备忘、网页订阅、告警与 Bug/待办）',
+        'description': '生成每日、每周、每月或年度跨信息源汇总简报（聚合群聊、个人备忘、网页订阅、告警与 Bug/待办）',
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'period': {'type': 'string', 'enum': ['day', 'week']},
+                'period': {'type': 'string', 'enum': ['day', 'week', 'month', 'year']},
                 'anchor': {'type': 'string', 'description': 'YYYY-MM-DD（省略则取当天）'},
                 'group': {'type': 'string'},
                 'use_llm': {'type': 'boolean'},
+                'agent_id': {'type': 'string'},
             },
         },
     },
@@ -316,6 +317,20 @@ BASE_TOOLS = [
         'name': 'export_diagnostics',
         'description': '导出自动脱敏（去除微信号、密钥、内网 IP 与本机用户名）的系统健康诊断包 .zip',
         'inputSchema': {'type': 'object', 'properties': {}},
+    },
+    {
+        'name': 'generate_member_portrait',
+        'description': '基于成员历史发言与 [#ID] 证据，调用已配置或自定义 AI Agent 生成结构化成员深度肖像',
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string'},
+                'member': {'type': 'string'},
+                'focus': {'type': 'string'},
+                'agent_id': {'type': 'string'},
+            },
+            'required': ['member'],
+        },
     },
 ]
 
@@ -437,6 +452,7 @@ def run_tool(name, args):
             return generate_briefing(
                 db, period=args.get('period', 'day'), anchor=args.get('anchor', ''),
                 group=args.get('group', ''), use_llm=bool(args.get('use_llm', False)),
+                agent_id=args.get('agent_id', 'analyst'),
             )
         if name == 'list_action_items':
             return manage_action_items(
@@ -482,6 +498,11 @@ def run_tool(name, args):
             return format_action_item_github(db, int(args.get('id', 0)))
         if name == 'export_diagnostics':
             return export_diagnostic_bundle()
+        if name == 'generate_member_portrait':
+            return generate_member_portrait(
+                db, args.get('group', ''), args.get('member', ''),
+                focus=args.get('focus', ''), agent_id=args.get('agent_id', 'portrait_profiler'),
+            )
         raise ValueError('未知工具 ' + str(name))
     finally:
         db.close()

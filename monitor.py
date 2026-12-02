@@ -400,7 +400,8 @@ class IntelligenceMonitor:
                         'FROM messages WHERE id>? AND group_name=? ORDER BY id ASC',
                         (prev_max_id, group_stored),
                     )]
-                    alerts = evaluate_alerts(db, new_rows)
+                    # Avoid flooding unread alerts with hundreds of historical messages on initial catch-up
+                    alerts = evaluate_alerts(db, new_rows[-40:] if len(new_rows) > 40 else new_rows)
                 finally:
                     db.close()
             else:
@@ -503,7 +504,7 @@ class IntelligenceMonitor:
                                         'FROM messages WHERE id>? AND (chat_key=? OR group_name=?) ORDER BY id ASC',
                                         (prev_max_id, item.get('chat_key') or item.get('group'), item.get('group')),
                                     )]
-                                    al = evaluate_alerts(db, new_rows)
+                                    al = evaluate_alerts(db, new_rows[-40:] if len(new_rows) > 40 else new_rows)
                                 finally:
                                     db.close()
                                 total_alerts.extend(al)

@@ -11,11 +11,15 @@ from web_ingest import fetch_and_ingest_web_source, parse_web_payload
 from monitor import evaluate_alerts
 from wechat_msg_parser import parse_wechat_rich_content
 from adapters import import_via_adapter
-from ai_summary import ask_hub
+from ai_summary import (
+    ask_hub, build_agent_prompt_bundle, generate_member_portrait,
+    save_ai_config, summarize_period_ai,
+)
 from briefing import generate_briefing, list_briefings
 from media_pipeline import enqueue_media_jobs, list_media_jobs, submit_media_text
 from ops import export_diagnostic_bundle, log_event, read_recent_logs, redact_text, rotate_backups, verify_and_recover_db
 from plugins import list_connectors
+from report_export import export_single_report_file
 from semantic_search import build_semantic_index, hybrid_search
 from task_queue import TaskQueue, format_action_item_github
 from tray_app import run_doctor
@@ -76,7 +80,7 @@ class WbotTests(unittest.TestCase):
         info = handle({'method': 'initialize'})
         self.assertIn('serverInfo', info)
         tools = handle({'method': 'tools/list'})
-        self.assertEqual(len(tools['tools']), 25)
+        self.assertEqual(len(tools['tools']), 26)
 
     def test_xml_parser_adapters_fts5_kanban_briefing_and_ask_hub(self):
         xml = '<msg><appmsg><type>5</type><title>DeepSeek 推理新特性</title><des>支持长上下文与缓存</des><url>https://example.com/post</url></appmsg></msg>'
@@ -290,6 +294,56 @@ class WbotTests(unittest.TestCase):
             self.assertTrue(cur['result']['ok'])
         finally:
             tq.stop()
+
+        # 7. Custom AI Agents, Period AI Summary (month/year), AI Member Portrait, Prompt Bundle & Single Report Export (.md/.html)
+        from ai_summary import _ai_config_path
+        ai_cfg_file = _ai_config_path()
+        prev_ai_cfg = ai_cfg_file.read_text(encoding='utf-8') if ai_cfg_file.is_file() else None
+        try:
+            saved_ai = save_ai_config({
+                'provider': 'openai_api',
+                'base_url': 'http://127.0.0.1:11434/v1',
+                'model': 'qwen2.5:7b',
+                'custom_agents': [{'id': 'chem_agent', 'name': '科研助手', 'system_prompt': '提炼技术参数与结论，附 [#ID]'}],
+            })
+            self.assertTrue(saved_ai['configured'])
+            self.assertTrue(any(a['id'] == 'chem_agent' for a in saved_ai['agents']))
+
+            class _FakeLLMResp:
+                def __init__(self, text):
+                    self._body = json.dumps({'choices': [{'message': {'content': text}}]}).encode('utf-8')
+                def __enter__(self): return self
+                def __exit__(self, *a): pass
+                def read(self): return self._body
+
+            mid_first = self.db.execute("SELECT id FROM messages WHERE group_name='工业测试群' ORDER BY id ASC LIMIT 1").fetchone()[0]
+            ps = summarize_period_ai(
+                self.db, '工业测试群', 'month', '2026-11-29', agent_id='chem_agent',
+                opener=lambda req, timeout=90: _FakeLLMResp(f'## 月度总结\n- 配额重置跟踪 [#{mid_first}]'),
+            )
+            self.assertEqual((ps['period'], ps['agent'], ps['cited_ids']), ('month', '科研助手', [mid_first]))
+
+            portrait = generate_member_portrait(
+                self.db, '工业测试群', '甲',
+                opener=lambda req, timeout=90: _FakeLLMResp(f'## 成员肖像\n- 关注配额与计费 [#{mid_first}]'),
+            )
+            self.assertEqual((portrait['member'], portrait['cited_ids']), ('甲', [mid_first]))
+
+            br_year = generate_briefing(self.db, period='year', anchor='2026-11-29', group='工业测试群')
+            self.assertIn('年度情报简报', br_year['summary'])
+
+            bundle = build_agent_prompt_bundle(self.db, group='工业测试群', member='甲')
+            self.assertIn('成员「甲」', bundle['prompt_text'])
+
+            exp_md = export_single_report_file('测试总结', ps['summary'], fmt='md', out_dir=Path(self.tmp.name) / 'exports')
+            exp_html = export_single_report_file('测试总结', ps['summary'], fmt='html', out_dir=Path(self.tmp.name) / 'exports')
+            self.assertTrue(Path(exp_md['path']).is_file())
+            self.assertIn('<!doctype html>', Path(exp_html['path']).read_text(encoding='utf-8'))
+        finally:
+            if prev_ai_cfg is None:
+                ai_cfg_file.unlink(missing_ok=True)
+            else:
+                ai_cfg_file.write_text(prev_ai_cfg, encoding='utf-8')
 
     def test_bad_input(self):
         with self.assertRaises(ValueError):

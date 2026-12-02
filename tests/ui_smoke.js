@@ -91,6 +91,11 @@ async function fetch(url, options = {}) {
   if (endpoint === '/api/settings') return response({ wechat_dir: 'D:\\WeChatData\\xwechat_files', allow_any_chat: true, timezone: 'Asia/Shanghai', wechat_running: true });
   if (endpoint === '/api/settings/detect-wechat') return response({ detected: [{ path: 'D:\\WeChatData\\xwechat_files', accounts: 1, shards: 1 }], wechat_running: true });
   if (endpoint === '/api/wechat/quick-watch') return response({ ok: true, chat: '合成测试群', message: '已开启持续监听', sync_job: null });
+  if (endpoint === '/api/ai/config') return response({ provider: 'codex_cli', configured: true, model: 'codex-default', allow_remote: true, agents: [{ id: 'analyst', name: '情报精炼分析师', builtin: true }, { id: 'portrait_profiler', name: '成员贡献与肖像分析师', builtin: true }], detected: { clis: [{ provider: 'codex_cli', name: '原生 Codex CLI Agent', available: true }], local_ports: [] } });
+  if (endpoint === '/api/ai/period-summary') return response({ group: '合成测试群', period: 'week', start: '2026-11-16', agent: '情报精炼分析师', model: 'codex-default', input_messages: 5, total_in_range: 5, summary: '周总结 [#1]', cited_ids: [1], unverified_citations: [] });
+  if (endpoint === '/api/ai/member-portrait') return response({ group: '合成测试群', member: '甲', agent: '成员贡献与肖像分析师', model: 'codex-default', input_messages: 3, portrait: '成员甲深度肖像 [#1]', cited_ids: [1], unverified_citations: [] });
+  if (endpoint === '/api/ai/prompt-bundle') return response({ label: '合成测试群', message_count: 3, prompt_text: 'PROMPT_BUNDLE_OK' });
+  if (endpoint === '/api/reports/export-file') return response({ path: 'E:\\demo\\report.md', filename: 'report.md', format: 'md', content: '# 报告', dir: 'E:\\demo' });
   if (endpoint === '/api/history/start') {
     if (options.headers['X-WBOT-Token'] !== 'session-token') throw Error('Missing session token');
     return response({ id: 'synthetic-history', status: 'running' });
@@ -151,6 +156,14 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   if (!elements.wxDetectedPills.innerHTML.includes('xwechat_files')) throw Error('WeChat auto-detect pill did not render');
   await elements.quickWatchBtn.fire('click');
   if (!elements.historyStatus.textContent.includes('已开启持续监听')) throw Error('Quick watch feedback did not render');
+  await elements.aiPeriodBtn.fire('click');
+  if (!elements.aiResult.innerHTML.includes('周总结')) throw Error('AI period summary did not render');
+  elements.memberSelect.value = '甲';
+  await elements.memberPortraitBtn.fire('click');
+  if (!elements.memberPortraitOutput.innerHTML.includes('成员甲深度肖像')) throw Error('AI member portrait did not render');
+  await elements.exportPeriodMd.fire('click');
+  await elements.memberCopyPromptBtn.fire('click');
+  if (!elements.contextBody.innerHTML.includes('PROMPT_BUNDLE_OK')) throw Error('Prompt bundle modal did not render');
   await elements.boardsRefresh.fire('click');
   if (!elements.boardsContainer.innerHTML.includes('github.com')) throw Error('Visual boards did not render');
   await elements.boardsExportBtn.fire('click');

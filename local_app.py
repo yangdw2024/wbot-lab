@@ -13,12 +13,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from ai_summary import ask_hub, llm_config, summarize_range
+from ai_summary import (
+    ask_hub, build_agent_prompt_bundle, detect_ai_backends,
+    generate_member_portrait, llm_config, save_ai_config,
+    summarize_period_ai, summarize_range, test_ai_connection,
+)
 from adapters import import_via_adapter
 from auto_reports import AutoReports
 from briefing import generate_briefing, list_briefings
 from core import (
-    app_resource_root, backup_database, connect, create_manual_action_item, daily_report,
+    DATA_ROOT, app_resource_root, backup_database, connect, create_manual_action_item, daily_report,
     export_messages, extract_action_items, get_chat_context, get_report_timezone,
     groups, import_data, list_alerts, list_conflicts, load_topics,
     manage_action_items, mark_alerts_read, member_profile, resolve_conflict,
@@ -29,7 +33,7 @@ from media_pipeline import enqueue_media_jobs, list_media_jobs, submit_media_tex
 from monitor import IntelligenceMonitor, test_webhook
 from ops import export_diagnostic_bundle, list_backups, log_event, read_recent_logs, rotate_backups, verify_and_recover_db
 from plugins import list_connectors
-from report_export import export_all_reports
+from report_export import _markdown as report_to_markdown, export_all_reports, export_single_report_file
 from reports import data_coverage, period_report
 from semantic_search import build_semantic_index, embedding_config, hybrid_search
 from sources import (
@@ -373,16 +377,16 @@ def _clean_browser_env() -> dict:
     return env
 
 
-def _focus_wbot_window_windows() -> None:
-    """Bring any visible or minimized W-BOT Hub browser window to the foreground on Windows."""
+def _focus_wbot_window_windows() -> bool:
+    """Bring any visible W-BOT Hub browser window to foreground with proper desktop size & icon."""
     if sys.platform != 'win32':
-        return
+        return False
     try:
         import ctypes
         from ctypes import wintypes
         user32 = ctypes.windll.user32
         WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        found: list[int] = []
+        found: list[tuple[int, int]] = []
 
         def cb(hwnd, _lp):
             if not user32.IsWindowVisible(hwnd):
@@ -392,44 +396,45 @@ def _focus_wbot_window_windows() -> None:
                 buf = ctypes.create_unicode_buffer(length + 1)
                 user32.GetWindowTextW(hwnd, buf, length + 1)
                 title = buf.value
-                if 'W-BOT Hub' in title:
+                if 'W-BOT Hub' in title or '127.0.0.1' in title:
                     is_standalone = ('Microsoft' not in title and 'Google Chrome' not in title)
                     found.append((0 if is_standalone else 1, hwnd))
             return True
 
         user32.EnumWindows(WNDENUMPROC(cb), 0)
-        if found:
-            found.sort(key=lambda item: item[0])
-            hwnd = found[0][1]
-            if user32.IsIconic(hwnd):
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            else:
-                user32.ShowWindow(hwnd, 5)  # SW_SHOW
-            rect = wintypes.RECT()
-            if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                w = rect.right - rect.left
-                h = rect.bottom - rect.top
-                if w < 1200 or h < 720:
-                    user32.MoveWindow(hwnd, 80, 40, 1380, 880, True)
-            # Apply crisp Win32 titlebar & taskbar icon directly to override any stale browser favicon cache
-            ico_file = ROOT / 'docs' / 'assets' / 'wbot-hub.ico'
-            if ico_file.is_file():
-                try:
-                    h_small = user32.LoadImageW(None, str(ico_file), 1, 16, 16, 0x00000010)
-                    h_big = user32.LoadImageW(None, str(ico_file), 1, 32, 32, 0x00000010)
-                    if h_small:
-                        user32.SendMessageW(hwnd, 0x0080, 0, h_small)  # WM_SETICON ICON_SMALL
-                    if h_big:
-                        user32.SendMessageW(hwnd, 0x0080, 1, h_big)    # WM_SETICON ICON_BIG
-                except Exception:
-                    pass
-            user32.SetForegroundWindow(hwnd)
+        if not found:
+            return False
+        found.sort(key=lambda item: item[0])
+        hwnd = found[0][1]
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        else:
+            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        rect = wintypes.RECT()
+        if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            w = rect.right - rect.left
+            h = rect.bottom - rect.top
+            if w < 1240 or h < 740 or h > w:
+                user32.MoveWindow(hwnd, 80, 40, 1360, 860, True)
+        ico_file = ROOT / 'docs' / 'assets' / 'wbot-hub.ico'
+        if ico_file.is_file():
+            try:
+                h_small = user32.LoadImageW(None, str(ico_file), 1, 16, 16, 0x00000010)
+                h_big = user32.LoadImageW(None, str(ico_file), 1, 32, 32, 0x00000010)
+                if h_small:
+                    user32.SendMessageW(hwnd, 0x0080, 0, h_small)
+                if h_big:
+                    user32.SendMessageW(hwnd, 0x0080, 1, h_big)
+            except Exception:
+                pass
+        user32.SetForegroundWindow(hwnd)
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _launch_browser_now(url: str) -> None:
-    """Launch Edge/Chrome in native desktop app mode (--app) with clean env, then size & focus window."""
+    """Launch Edge/Chrome in native desktop app mode (--app) with clean env, then size & focus immediately."""
     import ctypes
     import webbrowser
     clean_env = _clean_browser_env()
@@ -450,9 +455,8 @@ def _launch_browser_now(url: str) -> None:
         if not browser.is_file():
             continue
         try:
-            # Avoid custom --user-data-dir on non-system drives where Windows AppContainer ACL blocks renderer
             args = [
-                str(browser), f'--app={url}', '--window-size=1380,880',
+                str(browser), f'--app={url}', '--window-size=1360,860', '--window-position=80,40',
                 '--no-first-run', '--no-default-browser-check',
             ]
             si = None
@@ -477,12 +481,19 @@ def _launch_browser_now(url: str) -> None:
                         ctypes.windll.kernel32.SetDllDirectoryW(meipass)
                     except Exception:
                         pass
-            time.sleep(1.5)
+            # Poll every 40ms immediately so Edge window is resized & icon-stamped before first-second flash
+            sized = False
+            for step in range(45):
+                time.sleep(0.05)
+                rc = proc.poll()
+                if rc is not None and rc != 0 and step >= 10 and not sized:
+                    break
+                if _focus_wbot_window_windows():
+                    sized = True
+                    if step >= 16:
+                        return
             rc = proc.poll()
-            if rc is None or rc == 0:
-                for _ in range(8):
-                    time.sleep(0.35)
-                    _focus_wbot_window_windows()
+            if rc is None or rc == 0 or sized:
                 return
             print(f'浏览器 {browser.name} 异常退出 (code={rc})，尝试下一个浏览器…', flush=True)
         except OSError as exc:
@@ -491,8 +502,10 @@ def _launch_browser_now(url: str) -> None:
     try:
         if sys.platform == 'win32' and hasattr(os, 'startfile'):
             os.startfile(url)
-            time.sleep(1.5)
-            _focus_wbot_window_windows()
+            for _ in range(25):
+                time.sleep(0.08)
+                if _focus_wbot_window_windows():
+                    break
             return
         webbrowser.open(url, new=1)
     except Exception as exc:
@@ -576,18 +589,25 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(p.query).items()}
         if p.path == '/api/session':
             chats = get_authorized_chats()
+            gui = load_gui_settings()
             return self.respond({
                 'version': '1.0.0',
                 'token': SESSION_TOKEN,
                 'group': TARGET_GROUP or (chats[0] if chats else ''),
                 'chats': chats,
-                'allow_any_chat': allow_any_chat(),
-                'wechat_configured': bool(os.environ.get('WBOT_WECHAT_DIR', '').strip()),
-                'timezone': get_report_timezone(),
+                'allow_any_chat': gui['allow_any_chat'],
+                'wechat_configured': bool(gui['wechat_dir']),
+                'gui_settings': gui,
+                'timezone': gui['timezone'],
                 'llm': llm_config(),
                 'embedding': embedding_config(),
                 'github_token_configured': bool(os.environ.get('WBOT_GITHUB_TOKEN', '').strip()),
             })
+        if p.path == '/api/ai/config':
+            res = llm_config()
+            if q.get('detect') == '1':
+                res['detected'] = detect_ai_backends()
+            return self.respond(res)
         if p.path == '/api/events':
             once = q.get('once') == '1'
             self.send_response(200)
@@ -817,9 +837,11 @@ class Handler(BaseHTTPRequestHandler):
             '/api/import', '/api/adapters/import', '/api/demo', '/api/wechat/start', '/api/wechat/save',
             '/api/wechat/chats', '/api/wechat/sync-batch', '/api/wechat/quick-watch',
             '/api/settings', '/api/settings/pick-folder',
-            '/api/backup', '/api/reports/start',
+            '/api/backup', '/api/reports/start', '/api/reports/export-file', '/api/open-path',
             '/api/history/start', '/api/auto/config', '/api/topics',
-            '/api/ai/summarize', '/api/ask', '/api/briefings/generate', '/api/briefings/push',
+            '/api/ai/config', '/api/ai/test', '/api/ai/summarize', '/api/ai/period-summary',
+            '/api/ai/member-portrait', '/api/ai/prompt-bundle',
+            '/api/ask', '/api/briefings/generate', '/api/briefings/push',
             '/api/action-items/create', '/api/action-items/update', '/api/action-items/push-github',
             '/api/conflicts/resolve',
             '/api/media-jobs/enqueue', '/api/media-jobs/submit',
@@ -904,6 +926,8 @@ class Handler(BaseHTTPRequestHandler):
                     db, period=obj.get('period', 'day'), anchor=obj.get('anchor', ''),
                     group=obj.get('group', ''), use_llm=bool(obj.get('use_llm', False)),
                     allow_remote=bool(obj.get('allow_remote', False)),
+                    agent_id=obj.get('agent_id', 'analyst'),
+                    custom_prompt=obj.get('custom_prompt', ''),
                 ))
             if self.path == '/api/briefings/push':
                 url = str(obj.get('webhook_url') or '').strip()
@@ -996,13 +1020,73 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(AUTO_REPORTS.set_enabled(obj.get('enabled')))
             if self.path == '/api/topics':
                 return self.respond(save_custom_topics(obj.get('topics', {})))
+            if self.path == '/api/ai/config':
+                return self.respond(save_ai_config(obj))
+            if self.path == '/api/ai/test':
+                return self.respond(test_ai_connection(allow_remote=bool(obj.get('allow_remote', True))))
             if self.path == '/api/ai/summarize':
                 db = connect()
                 return self.respond(summarize_range(
                     db, obj.get('group', ''), obj.get('start', ''), obj.get('end', ''),
                     focus=obj.get('focus', ''), max_messages=obj.get('max_messages', 120),
                     allow_remote=bool(obj.get('allow_remote', False)),
+                    agent_id=obj.get('agent_id', ''), custom_prompt=obj.get('custom_prompt', ''),
                 ))
+            if self.path == '/api/ai/period-summary':
+                db = connect()
+                return self.respond(summarize_period_ai(
+                    db, obj.get('group', ''), obj.get('period', 'day'), obj.get('anchor', ''),
+                    focus=obj.get('focus', ''), agent_id=obj.get('agent_id', 'analyst'),
+                    custom_prompt=obj.get('custom_prompt', ''),
+                    max_messages=int(obj.get('max_messages', 150)),
+                    allow_remote=bool(obj.get('allow_remote', False)),
+                ))
+            if self.path == '/api/ai/member-portrait':
+                db = connect()
+                return self.respond(generate_member_portrait(
+                    db, obj.get('group', ''), obj.get('member', ''),
+                    focus=obj.get('focus', ''), agent_id=obj.get('agent_id', 'portrait_profiler'),
+                    custom_prompt=obj.get('custom_prompt', ''),
+                    max_messages=int(obj.get('max_messages', 120)),
+                    allow_remote=bool(obj.get('allow_remote', False)),
+                ))
+            if self.path == '/api/ai/prompt-bundle':
+                db = connect()
+                return self.respond(build_agent_prompt_bundle(
+                    db, group=obj.get('group', ''), period=obj.get('period', 'day'),
+                    anchor=obj.get('anchor', ''), member=obj.get('member', ''),
+                    agent_id=obj.get('agent_id', 'analyst'), custom_prompt=obj.get('custom_prompt', ''),
+                    focus=obj.get('focus', ''), max_messages=int(obj.get('max_messages', 120)),
+                ))
+            if self.path == '/api/reports/export-file':
+                fmt = str(obj.get('format') or 'md').strip().lower()
+                title = str(obj.get('title') or '').strip()
+                md = str(obj.get('markdown') or '').strip()
+                meta = str(obj.get('meta') or '').strip()
+                if not md:
+                    db = connect()
+                    grp = str(obj.get('group') or '').strip()
+                    per = str(obj.get('period') or 'day').strip()
+                    anc = str(obj.get('anchor') or '').strip()
+                    rep = period_report(db, grp, per, anc)
+                    md = report_to_markdown(rep)
+                    title = title or f'{rep["group"]} · {rep["period"]} 周期报告 ({rep["start"]})'
+                    meta = meta or f'周期：{rep["start"]} ~ {rep["end_exclusive"]} · 时区：{rep["timezone"]}'
+                return self.respond(export_single_report_file(title or 'W-BOT Hub 报告', md, fmt=fmt, meta=meta))
+            if self.path == '/api/open-path':
+                raw_path = str(obj.get('path') or '').strip()
+                if not raw_path:
+                    raise ValueError('请提供路径')
+                target = Path(raw_path).resolve()
+                if not target.is_relative_to(DATA_ROOT):
+                    raise ValueError('只能打开本工具数据目录内的文件或文件夹')
+                folder = target if target.is_dir() else target.parent
+                if sys.platform == 'win32':
+                    if target.is_file():
+                        subprocess.Popen(['explorer', '/select,', str(target)], env=_clean_browser_env())
+                    else:
+                        subprocess.Popen(['explorer', str(folder)], env=_clean_browser_env())
+                return self.respond({'ok': True, 'path': str(target)})
             if self.path == '/api/boards/export':
                 db = connect()
                 return self.respond(export_boards_html(

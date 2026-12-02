@@ -121,3 +121,103 @@ def export_all_reports(conn, group, destination=None, *, since_date=None):
         raise
     finally:
         conn.rollback()
+
+
+def _md_to_safe_html(markdown_text: str) -> str:
+    """Zero-dependency safe Markdown-to-HTML renderer for standalone exported reports."""
+    lines = str(markdown_text or '').splitlines()
+    out: list[str] = []
+    in_list = False
+    in_code = False
+
+    def inline_fmt(txt: str) -> str:
+        s = html.escape(txt, quote=True)
+        s = re.sub(r'`([^`]+)`', r'<code>\1</code>', s)
+        s = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', s)
+        s = re.sub(r'\[#(\d+)\]', r'<span class="cite">#\1</span>', s)
+        return s
+
+    for raw in lines:
+        line = raw.rstrip()
+        if line.strip().startswith('```'):
+            if in_list:
+                out.append('</ul>')
+                in_list = False
+            out.append('</pre>' if in_code else '<pre><code>')
+            in_code = not in_code
+            continue
+        if in_code:
+            out.append(html.escape(line))
+            continue
+        if not line.strip():
+            if in_list:
+                out.append('</ul>')
+                in_list = False
+            continue
+        m_h = re.match(r'^(#{1,4})\s+(.+)$', line)
+        if m_h:
+            if in_list:
+                out.append('</ul>')
+                in_list = False
+            lvl = len(m_h.group(1))
+            out.append(f'<h{lvl}>{inline_fmt(m_h.group(2))}</h{lvl}>')
+            continue
+        if line.lstrip().startswith(('- ', '* ')):
+            if not in_list:
+                out.append('<ul>')
+                in_list = True
+            item = line.lstrip()[2:].strip()
+            out.append(f'<li>{inline_fmt(item)}</li>')
+            continue
+        if in_list:
+            out.append('</ul>')
+            in_list = False
+        out.append(f'<p>{inline_fmt(line)}</p>')
+    if in_list:
+        out.append('</ul>')
+    if in_code:
+        out.append('</code></pre>')
+    return '\n'.join(out)
+
+
+def render_report_html(title: str, markdown_body: str, *, meta: str = '') -> str:
+    safe_title = html.escape(str(title or 'W-BOT Hub 报告'))
+    safe_meta = html.escape(str(meta or datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S')))
+    body_html = _md_to_safe_html(markdown_body)
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{safe_title}</title>
+<style>
+  :root {{ color-scheme: light; }}
+  body {{ margin: 0; background: #fafafa; color: #171717; font-family: "Noto Sans SC", "PingFang SC", "Segoe UI", sans-serif; font-size: 14.5px; line-height: 1.75; }}
+  .wrap {{ max-width: 860px; margin: 36px auto; background: #fff; border: 1px solid #e5e5e5; border-radius: 14px; padding: 36px 42px; box-shadow: 0 2px 10px rgba(0,0,0,.04); }}
+  .meta {{ font-size: 12.5px; color: #737373; border-bottom: 1px solid #efefef; padding-bottom: 14px; margin-bottom: 22px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }}
+  h1 {{ font-size: 22px; font-weight: 600; margin: 0 0 8px; letter-spacing: -0.02em; }}
+  h2 {{ font-size: 17px; font-weight: 600; margin: 24px 0 10px; padding-bottom: 6px; border-bottom: 1px solid #f0f0f0; }}
+  h3, h4 {{ font-size: 14.5px; font-weight: 600; margin: 16px 0 8px; color: #262626; }}
+  ul {{ padding-left: 20px; margin: 8px 0 14px; }}
+  li {{ margin: 5px 0; }}
+  p {{ margin: 8px 0; color: #262626; }}
+  code {{ font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: #f4f4f5; padding: 2px 6px; border-radius: 5px; }}
+  pre {{ background: #f4f4f5; padding: 14px; border-radius: 9px; overflow-x: auto; font-size: 12.5px; }}
+  .cite {{ display: inline-block; background: #eff6ff; color: #2563eb; border: 1px solid #bfdbfe; border-radius: 5px; padding: 0 5px; font-size: 11.5px; font-weight: 500; }}
+  @media print {{ body {{ background: #fff; }} .wrap {{ border: 0; box-shadow: none; margin: 0; padding: 12px; }} }}
+</style></head><body><main class="wrap"><div class="meta"><span>W-BOT Hub · 本地报告导出</span><span>{safe_meta}</span></div><h1>{safe_title}</h1>{body_html}</main></body></html>"""
+
+
+def export_single_report_file(title: str, markdown_body: str, *, fmt: str = 'md', meta: str = '', out_dir: Path | None = None) -> dict:
+    """Export any period summary, briefing, or member portrait to a standalone .md or .html file."""
+    fmt = str(fmt or 'md').strip().lower()
+    if fmt not in ('md', 'html'):
+        raise ValueError('导出格式必须是 md 或 html')
+    dest = Path(out_dir) if out_dir else (DATA_ROOT / 'exports')
+    dest.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r'[\\/:*?"<>|\s]+', '_', str(title or 'report')).strip('_')[:48] or 'report'
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    filename = f'{slug}_{stamp}.{fmt}'
+    target = dest / filename
+    if fmt == 'md':
+        content = f'# {title}\n\n> 导出时间：{meta or datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")}\n\n{markdown_body}\n'
+    else:
+        content = render_report_html(title, markdown_body, meta=meta)
+    target.write_text(content, encoding='utf-8', newline='\n')
+    return {'path': str(target), 'filename': filename, 'format': fmt, 'content': content, 'dir': str(dest)}
