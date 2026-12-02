@@ -4,7 +4,7 @@
   "description": "Local-first Windows WeChat & multi-source intelligence hub",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f5f7fa",
-  "theme_color": "#101e36",
+  "background_color": "#f7f8fb",
+  "theme_color": "#4f46e5",
   "icons": []
 }

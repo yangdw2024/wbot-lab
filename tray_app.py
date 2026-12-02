@@ -46,7 +46,14 @@ def run_doctor(*, wechat_dir: str = '') -> dict:
     leftover = [p.name for p in tmp_dir.iterdir() if p.is_dir() and p.name.startswith('session_')] if tmp_dir.is_dir() else []
     checks.append({'name': 'wechat_tmp_clean', 'ok': len(leftover) == 0, 'detail': f'leftover={len(leftover)}'})
 
-    # 5. WeChat dir & account uniqueness
+    # 5. WeChat dir & account uniqueness + running process check
+    try:
+        from wechat_snapshot import find_weixin_pids
+        pids = find_weixin_pids()
+        checks.append({'name': 'wechat_process', 'ok': True, 'detail': f'running={bool(pids)}, pids={len(pids)}'})
+    except Exception as exc:
+        checks.append({'name': 'wechat_process', 'ok': False, 'detail': repr(exc)})
+
     wdir = (wechat_dir or os.environ.get('WBOT_WECHAT_DIR', '')).strip()
     if wdir:
         try:

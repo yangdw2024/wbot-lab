@@ -541,8 +541,8 @@ async function discoverWechatChats() {
       box.innerHTML = empty('未在本机微信中发现有消息记录的会话');
       return;
     }
-    const selfTip = res.self_info?.nick_name ? `当前微信账号：${esc(res.self_info.nick_name)}（${esc(res.self_info.username)}） · ` : '';
-    box.innerHTML = `<p class="muted">${selfTip}共发现 ${num(chats.length)} 个有记录的会话，点击即可填入同步框：</p><div class="chat-chips">${chats.slice(0, 60).map(c => `<button type="button" class="chat-chip" data-pick-chat="${esc(c.display_name)}" data-pick-id="${esc(c.chat_id)}"><b>[${esc(typeLabel(c.chat_type))}]</b> ${esc(c.display_name)} <small>(${num(c.message_count)})</small></button>`).join('')}</div>`;
+    const selfTip = res.self_info?.nick_name ? `当前微信账号：${esc(res.self_info.nick_name)} · ` : '';
+    box.innerHTML = `<p class="muted">${selfTip}共发现 ${num(chats.length)} 个会话：点会话名填入分析框，点右侧“持续监听”即可后台自动盯群：</p><div class="chat-chips">${chats.slice(0, 60).map(c => `<div class="chat-chip"><button type="button" class="plainlink" data-pick-chat="${esc(c.display_name)}" data-pick-id="${esc(c.chat_id)}">[${esc(typeLabel(c.chat_type))}] ${esc(c.display_name)} <small>(${num(c.message_count)})</small></button><button type="button" class="mini-watch" data-watch-chat="${esc(c.display_name)}">⚡ 持续监听</button></div>`).join('')}</div>`;
   } catch (e) {
     box.innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
   } finally {
@@ -1078,7 +1078,41 @@ $('closeApp').addEventListener('click', async () => {
 });
 $('autoToggle').addEventListener('click', toggleAuto);
 $('discoverChats').addEventListener('click', discoverWechatChats);
+$('quickWatchBtn').addEventListener('click', () => quickWatchChat());
+$('wxConnBadge').addEventListener('click', () => { view('report'); $('wxDirInput')?.focus?.(); });
+$('wxDetectBtn').addEventListener('click', async () => {
+  $('wxDetectBtn').disabled = true;
+  try {
+    const res = await api('/api/settings/detect-wechat');
+    renderDetectedDirs(res.detected || []);
+    if ((res.detected || []).length === 1 && !$('wxDirInput').value.trim()) {
+      await saveGuiSettings(res.detected[0].path);
+    }
+  } catch (e) { toast(e.message, true); }
+  finally { $('wxDetectBtn').disabled = false; }
+});
+$('wxBrowseBtn').addEventListener('click', async () => {
+  $('wxBrowseBtn').disabled = true;
+  try {
+    const res = await post('/api/settings/pick-folder', {});
+    if (res.path) {
+      $('wxDirInput').value = res.path;
+      await saveGuiSettings(res.path);
+    }
+  } catch (e) { toast(e.message, true); }
+  finally { $('wxBrowseBtn').disabled = false; }
+});
+$('wxSaveSettingsBtn').addEventListener('click', () => saveGuiSettings());
+$('wxDetectedPills').addEventListener('click', async e => {
+  const btn = e.target.closest('[data-use-wxdir]');
+  if (btn) await saveGuiSettings(btn.dataset.useWxdir);
+});
 $('discoveredList').addEventListener('click', e => {
+  const watchBtn = e.target.closest('[data-watch-chat]');
+  if (watchBtn) {
+    quickWatchChat(watchBtn.dataset.watchChat);
+    return;
+  }
   const chip = e.target.closest('[data-pick-chat]');
   if (chip) {
     $('reportGroup').value = chip.dataset.pickChat;
@@ -1132,6 +1166,85 @@ $('now').textContent = new Date().toLocaleDateString('zh-CN');
   $('aiEndDate').value = today;
 }
 
+function renderWxConnState(s) {
+  const badge = $('wxConnBadge');
+  const statusChip = $('wxConnectStatusText');
+  if ($('wxDirInput') && s.wechat_dir !== undefined) $('wxDirInput').value = s.wechat_dir || '';
+  if ($('wxAllowAnyCheck') && s.allow_any_chat !== undefined) $('wxAllowAnyCheck').checked = !!s.allow_any_chat;
+  if ($('wxTzSelect') && s.timezone) {
+    const sel = $('wxTzSelect');
+    if ([...((sel.options) || [])].some(o => o.value === s.timezone)) sel.value = s.timezone;
+    $('tzBadge').textContent = 'TZ: ' + s.timezone;
+  }
+  const connected = !!s.wechat_dir;
+  const wxRun = s.wechat_running;
+  const label = connected
+    ? (wxRun === false ? '微信目录已连 · 请登录微信' : '● 微信已连接')
+    : '未连接微信 · 点击设置';
+  if (badge) {
+    badge.textContent = label;
+    badge.className = 'wxpill ' + (connected ? 'connected' : 'disconnected');
+  }
+  if (statusChip) {
+    statusChip.textContent = connected ? (wxRun === false ? '目录已配置（微信未运行）' : '已连接 · 微信运行中') : '未配置目录';
+    statusChip.className = 'chip ' + (connected ? 'tier-official' : 'tier-community');
+  }
+}
+
+async function loadGuiSettings(detect = false) {
+  try {
+    const s = await api('/api/settings', detect ? { detect: '1' } : {});
+    renderWxConnState(s);
+    if (detect && Array.isArray(s.detected_dirs)) {
+      renderDetectedDirs(s.detected_dirs);
+    }
+  } catch (_) {}
+}
+
+function renderDetectedDirs(dirs) {
+  const box = $('wxDetectedPills');
+  if (!box) return;
+  if (!dirs || !dirs.length) {
+    box.innerHTML = '<span class="muted">未自动扫描到微信数据目录，请点击“浏览文件夹”手动选择 xwechat_files 目录。</span>';
+    return;
+  }
+  box.innerHTML = dirs.map(d => `<button type="button" class="detected-pill" data-use-wxdir="${esc(d.path)}">检测到目录：${esc(d.path)}（${num(d.accounts)} 账号 · 点击一键连接）</button>`).join('');
+}
+
+async function saveGuiSettings(explicitDir) {
+  const wdir = explicitDir !== undefined ? explicitDir : $('wxDirInput').value.trim();
+  const allowAny = $('wxAllowAnyCheck') ? $('wxAllowAnyCheck').checked : true;
+  const tz = $('wxTzSelect') ? $('wxTzSelect').value : '';
+  try {
+    const s = await post('/api/settings', { wechat_dir: wdir, allow_any_chat: allowAny, timezone: tz });
+    renderWxConnState(s);
+    toast(s.wechat_dir ? '微信目录与设置已保存！现在可直接点击“发现本机微信会话”' : '设置已保存');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function quickWatchChat(chatName) {
+  const target = (chatName || $('reportGroup').value).trim();
+  if (!target) { toast('请先选择或填写要监听的微信群名/会话名', true); return; }
+  $('reportGroup').value = target;
+  $('historyStatus').textContent = `正在为「${target}」开启持续监听并同步最新记录…`;
+  try {
+    const res = await post('/api/wechat/quick-watch', { chat: target, interval_sec: 180, desktop_notify: true });
+    toast(res.message || `已开启对「${target}」的持续监听`);
+    $('historyStatus').textContent = res.message + '（后台巡检已启动）';
+    if (res.sync_job && res.sync_job.id) {
+      state.historyId = res.sync_job.id;
+      window.setTimeout(pollHistory, 1000);
+    }
+    await loadGuiSettings(false);
+    await pollAlertsBadge();
+  } catch (e) {
+    $('historyStatus').textContent = '开启监听失败：' + e.message;
+    toast(e.message, true);
+  }
+}
+
 async function init() {
   try {
     const session = await api('/api/session');
@@ -1147,6 +1260,7 @@ async function init() {
     await loadWechatSummary();
     if ($('reportGroup').value) await loadPeriodReport();
     await loadAutoStatus();
+    await loadGuiSettings(false);
     await pollAlertsBadge();
     connectEventStream();
     if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.register === 'function') {

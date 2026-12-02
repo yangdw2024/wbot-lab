@@ -123,6 +123,8 @@ def _run(argv: list[str] | None = None) -> None:
     data_dir = _resolve_data_dir(args.data_dir or os.environ.get('WBOT_DATA_DIR', '').strip())
     os.environ['WBOT_DATA_DIR'] = str(data_dir)
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    if args.mode in ('web', 'tray'):
+        os.environ['WBOT_DESKTOP_GUI'] = '1'
     if args.wechat_dir:
         os.environ['WBOT_WECHAT_DIR'] = str(Path(args.wechat_dir).resolve())
     if args.account:
@@ -138,6 +140,8 @@ def _run(argv: list[str] | None = None) -> None:
         os.environ['WBOT_MONITOR'] = '1'
     if args.timezone:
         os.environ['WBOT_TIMEZONE'] = args.timezone
+    elif args.mode in ('web', 'tray') and not os.environ.get('WBOT_TIMEZONE'):
+        os.environ['WBOT_TIMEZONE'] = 'Asia/Shanghai'
 
     if args.mode == 'worker':
         import wechat_reader_worker
@@ -186,6 +190,12 @@ def _run(argv: list[str] | None = None) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    # Under pythonw.exe or --noconsole frozen executables, sys.stdout/stderr can be None.
+    # Redirect them to os.devnull so HTTP request logging & print() never crash with AttributeError.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, 'w', encoding='utf-8')
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, 'w', encoding='utf-8')
     try:
         _run(argv)
     except (KeyboardInterrupt, SystemExit):

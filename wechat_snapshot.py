@@ -4,10 +4,142 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import string
+import sys
 import time
 from pathlib import Path
 
 from wal_guard import verify_snapshot
+
+
+def auto_detect_wechat_dirs() -> list[dict]:
+    """Read-only discovery of local WeChat 4.x xwechat_files directories on Windows (zero hardcoded personal paths)."""
+    raw_candidates: list[Path] = []
+    if sys.platform == 'win32':
+        try:
+            import winreg
+            for subkey in (r'Software\Tencent\WeChat', r'Software\Tencent\Weixin'):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+                        val, _ = winreg.QueryValueEx(key, 'FileSavePath')
+                        if isinstance(val, str) and val.strip() and val.strip() != 'MyDocument:':
+                            base = Path(val.strip())
+                            raw_candidates.extend([base / 'xwechat_files', base])
+                except OSError:
+                    continue
+        except Exception:
+            pass
+
+    home = Path.home()
+    raw_candidates.extend([
+        home / 'Documents' / 'xwechat_files',
+        home / 'Documents' / 'WeChat Files' / 'xwechat_files',
+    ])
+
+    if sys.platform == 'win32':
+        for letter in string.ascii_uppercase:
+            drive = Path(f'{letter}:\\')
+            try:
+                if not drive.exists():
+                    continue
+            except OSError:
+                continue
+            for common in ('xwechat_files', 'WeChatData\\xwechat_files', 'WeChat Files\\xwechat_files', 'Tencent\\xwechat_files'):
+                raw_candidates.append(drive / common)
+            try:
+                for child in drive.iterdir():
+                    if not child.is_dir():
+                        continue
+                    low = child.name.lower()
+                    if 'wechat' in low or 'weixin' in low:
+                        raw_candidates.append(child / 'xwechat_files')
+                        raw_candidates.append(child)
+            except OSError:
+                continue
+
+    seen: set[str] = set()
+    found: list[dict] = []
+    for cand in raw_candidates:
+        try:
+            if not cand.is_dir():
+                continue
+            resolved = str(cand.resolve())
+        except OSError:
+            continue
+        key = os.path.normcase(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            accts = list_wechat_accounts(resolved)
+        except Exception:
+            continue
+        if accts:
+            found.append({
+                'path': resolved,
+                'accounts': len(accts),
+                'shards': sum(a['shards'] for a in accts),
+            })
+    return found
+
+
+def find_weixin_pids() -> list[int]:
+    """Enumerate running Weixin.exe / WeChat.exe PIDs via pure Win32 Toolhelp32Snapshot (zero subprocess)."""
+    if sys.platform != 'win32':
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ('dwSize', wintypes.DWORD),
+            ('cntUsage', wintypes.DWORD),
+            ('th32ProcessID', wintypes.DWORD),
+            ('th32DefaultHeapID', ctypes.c_size_t),
+            ('th32ModuleID', wintypes.DWORD),
+            ('cntThreads', wintypes.DWORD),
+            ('th32ParentProcessID', wintypes.DWORD),
+            ('pcPriClassBase', wintypes.LONG),
+            ('dwFlags', wintypes.DWORD),
+            ('szExeFile', wintypes.WCHAR * 260),
+        ]
+
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.restype = wintypes.BOOL
+    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k32.Process32NextW.restype = wintypes.BOOL
+    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return []
+    pids: list[int] = []
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+        while ok:
+            name = str(entry.szExeFile).lower()
+            if name in ('weixin.exe', 'wechat.exe'):
+                pids.append(int(entry.th32ProcessID))
+            ok = k32.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(snap)
+    return pids
+
+
+def is_wechat_running() -> bool:
+    """Check whether desktop WeChat/Weixin is currently running."""
+    try:
+        return bool(find_weixin_pids())
+    except Exception:
+        return False
 
 
 class SnapshotError(RuntimeError):

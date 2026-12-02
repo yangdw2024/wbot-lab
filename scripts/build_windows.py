@@ -107,6 +107,7 @@ def build_bundle(out_dir: Path, *, onefile: bool = False) -> dict:
         d.mkdir(parents=True, exist_ok=True)
 
     sep = ';' if sys.platform == 'win32' else ':'
+    ico = ROOT / 'docs' / 'assets' / 'wbot-hub.ico'
     cmd = [
         sys.executable, '-m', 'PyInstaller',
         '--noconfirm',
@@ -119,6 +120,8 @@ def build_bundle(out_dir: Path, *, onefile: bool = False) -> dict:
         '--collect-data', 'tzdata',
         '--onefile' if onefile else '--onedir',
     ]
+    if ico.is_file():
+        cmd.extend(['--icon', str(ico)])
     for src_rel, dst_rel in DATA_FILES:
         src = ROOT / src_rel
         if src.is_file():

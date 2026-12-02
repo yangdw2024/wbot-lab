@@ -88,6 +88,9 @@ async function fetch(url, options = {}) {
   if (endpoint === '/api/ops/logs') return response({ logs: [{ ts: '2026-11-29', level: 'info', component: 'http', event: 'server_started' }] });
   if (endpoint === '/api/briefings/push') return response({ ok: true, briefing_id: 2, message: '简报已推送至 Webhook' });
   if (endpoint === '/api/action-items/github-template') return response({ item_id: 9, title: '[Bug] 演示', labels: ['wbot-hub', 'bug'], body: '内容证据' });
+  if (endpoint === '/api/settings') return response({ wechat_dir: 'D:\\WeChatData\\xwechat_files', allow_any_chat: true, timezone: 'Asia/Shanghai', wechat_running: true });
+  if (endpoint === '/api/settings/detect-wechat') return response({ detected: [{ path: 'D:\\WeChatData\\xwechat_files', accounts: 1, shards: 1 }], wechat_running: true });
+  if (endpoint === '/api/wechat/quick-watch') return response({ ok: true, chat: '合成测试群', message: '已开启持续监听', sync_job: null });
   if (endpoint === '/api/history/start') {
     if (options.headers['X-WBOT-Token'] !== 'session-token') throw Error('Missing session token');
     return response({ id: 'synthetic-history', status: 'running' });
@@ -144,6 +147,10 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   if (!elements.opsConnectorsList.innerHTML.includes('官方合规内核')) throw Error('Ops connectors panel did not render');
   await elements.opsBuildSemanticBtn.fire('click');
   if (!elements.opsActionOutput.innerHTML.includes('job_new')) throw Error('Ops job submission did not render');
+  await elements.wxDetectBtn.fire('click');
+  if (!elements.wxDetectedPills.innerHTML.includes('xwechat_files')) throw Error('WeChat auto-detect pill did not render');
+  await elements.quickWatchBtn.fire('click');
+  if (!elements.historyStatus.textContent.includes('已开启持续监听')) throw Error('Quick watch feedback did not render');
   await elements.boardsRefresh.fire('click');
   if (!elements.boardsContainer.innerHTML.includes('github.com')) throw Error('Visual boards did not render');
   await elements.boardsExportBtn.fire('click');

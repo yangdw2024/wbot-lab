@@ -38,7 +38,7 @@ from sources import (
 )
 from task_queue import EVENT_BUS, TaskQueue, format_action_item_github, push_action_item_to_github, push_briefing_to_webhook
 from visual_boards import build_boards, export_boards_html
-from wechat_snapshot import list_wechat_accounts
+from wechat_snapshot import auto_detect_wechat_dirs, is_wechat_running, list_wechat_accounts
 from wechat_source import (
     TARGET_GROUP, allow_any_chat, get_authorized_chats,
     list_wechat_chats, sync_batch_chats, sync_target_chat,
@@ -227,6 +227,128 @@ MONITOR = IntelligenceMonitor()
 TASK_QUEUE = TaskQueue()
 
 
+def _gui_settings_path() -> Path:
+    from core import DATA_ROOT
+    return DATA_ROOT / 'runtime' / 'gui_settings.json'
+
+
+def load_gui_settings() -> dict:
+    path = _gui_settings_path()
+    data = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, json.JSONDecodeError):
+            data = {}
+    return {
+        'wechat_dir': os.environ.get('WBOT_WECHAT_DIR', '').strip() or str(data.get('wechat_dir') or '').strip(),
+        'allow_any_chat': allow_any_chat() or bool(data.get('allow_any_chat', False)),
+        'timezone': get_report_timezone(),
+        'authorized_chats': get_authorized_chats(),
+        'wechat_running': is_wechat_running(),
+    }
+
+
+def save_gui_settings(patch: dict) -> dict:
+    from zoneinfo import ZoneInfo
+    path = _gui_settings_path()
+    cur = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(loaded, dict):
+                cur = loaded
+        except (OSError, json.JSONDecodeError):
+            cur = {}
+
+    if 'wechat_dir' in patch:
+        wdir = str(patch.get('wechat_dir') or '').strip()
+        if wdir:
+            p = Path(wdir)
+            if not p.is_absolute() or not p.is_dir():
+                raise ValueError('微信数据目录不存在，请选择有效的本机文件夹')
+            wdir = str(p.resolve())
+        cur['wechat_dir'] = wdir
+        os.environ['WBOT_WECHAT_DIR'] = wdir
+
+    if 'allow_any_chat' in patch:
+        flag = bool(patch.get('allow_any_chat'))
+        cur['allow_any_chat'] = flag
+        os.environ['WBOT_ALLOW_ANY_CHAT'] = '1' if flag else ''
+
+    if 'timezone' in patch:
+        tz = str(patch.get('timezone') or '').strip()
+        if tz:
+            ZoneInfo(tz)
+            cur['timezone'] = tz
+            os.environ['WBOT_TIMEZONE'] = tz
+
+    if 'authorized_chats' in patch and isinstance(patch['authorized_chats'], list):
+        chats = list(dict.fromkeys(str(x).strip() for x in patch['authorized_chats'] if str(x).strip()))
+        cur['authorized_chats'] = chats
+        os.environ['WBOT_CHATS'] = json.dumps(chats, ensure_ascii=False)
+        if chats and not os.environ.get('WBOT_GROUP'):
+            os.environ['WBOT_GROUP'] = chats[0]
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.' + secrets.token_hex(4) + '.tmp')
+    tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    os.replace(tmp, path)
+    log_event('gui_settings_saved', component='settings', wechat_configured=bool(cur.get('wechat_dir')), allow_any=bool(cur.get('allow_any_chat')))
+    return load_gui_settings()
+
+
+def apply_gui_settings_on_boot() -> None:
+    """Restore persisted GUI settings on desktop launch so users never need CLI flags."""
+    path = _gui_settings_path()
+    loaded = {}
+    if path.is_file():
+        try:
+            obj = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(obj, dict):
+                loaded = obj
+        except (OSError, json.JSONDecodeError):
+            loaded = {}
+    if not os.environ.get('WBOT_WECHAT_DIR', '').strip() and loaded.get('wechat_dir'):
+        if Path(str(loaded['wechat_dir'])).is_dir():
+            os.environ['WBOT_WECHAT_DIR'] = str(loaded['wechat_dir'])
+    if not os.environ.get('WBOT_ALLOW_ANY_CHAT', '').strip() and loaded.get('allow_any_chat'):
+        os.environ['WBOT_ALLOW_ANY_CHAT'] = '1'
+    if not os.environ.get('WBOT_CHATS', '').strip() and isinstance(loaded.get('authorized_chats'), list) and loaded['authorized_chats']:
+        os.environ['WBOT_CHATS'] = json.dumps(loaded['authorized_chats'], ensure_ascii=False)
+    if loaded.get('timezone') and not os.environ.get('WBOT_TIMEZONE'):
+        os.environ['WBOT_TIMEZONE'] = str(loaded['timezone'])
+    # In double-click desktop GUI mode, auto-bind a uniquely detected WeChat folder if not yet configured
+    if os.environ.get('WBOT_DESKTOP_GUI') == '1' and not os.environ.get('WBOT_WECHAT_DIR', '').strip():
+        try:
+            detected = auto_detect_wechat_dirs()
+            if len(detected) == 1:
+                os.environ['WBOT_WECHAT_DIR'] = detected[0]['path']
+                os.environ['WBOT_ALLOW_ANY_CHAT'] = '1'
+        except Exception:
+            pass
+
+
+def pick_folder_dialog() -> str:
+    """Open a native Windows folder browser dialog from the GUI without extra dependencies."""
+    if sys.platform != 'win32':
+        raise RuntimeError('当前系统暂不支持原生文件夹选择弹窗，请直接粘贴路径')
+    ps_script = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        "$f.Description = '选择微信本地数据目录（通常名为 xwechat_files）'; "
+        "$f.ShowNewFolderButton = $false; "
+        "if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.SelectedPath }"
+    )
+    proc = subprocess.run(
+        ['powershell', '-NoProfile', '-STA', '-Command', ps_script],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_clean_browser_env(), timeout=120,
+    )
+    return proc.stdout.decode('utf-8', errors='replace').strip()
+
+
 def _clean_browser_env() -> dict:
     """Restore clean host Windows profile/temp env and strip ALL PyInstaller paths/vars before launching Chrome/Edge."""
     env = os.environ.copy()
@@ -386,8 +508,11 @@ def open_isolated_browser(url):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
-        if '--quiet' not in sys.argv:
-            sys.stderr.write('%s %s\n' % (self.command, urlparse(self.path).path))
+        if '--quiet' not in sys.argv and sys.stderr is not None:
+            try:
+                sys.stderr.write('%s %s\n' % (self.command, urlparse(self.path).path))
+            except OSError:
+                pass
 
     def _security_headers(self):
         self.send_header('Cache-Control', 'no-store')
@@ -484,6 +609,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if p.path == '/api/connectors':
             return self.respond(list_connectors())
+        if p.path == '/api/settings':
+            info = load_gui_settings()
+            if q.get('detect') == '1':
+                info['detected_dirs'] = auto_detect_wechat_dirs()
+            return self.respond(info)
+        if p.path == '/api/settings/detect-wechat':
+            return self.respond({'detected': auto_detect_wechat_dirs(), 'wechat_running': is_wechat_running()})
         if p.path == '/api/jobs':
             return self.respond({'jobs': TASK_QUEUE.list_jobs(status=q.get('status', ''), limit=int(q.get('limit', '30')))})
         if p.path == '/api/ops/logs':
@@ -624,9 +756,12 @@ class Handler(BaseHTTPRequestHandler):
         if p.path == '/favicon.ico':
             svg = (
                 b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
-                b'<rect width="64" height="64" rx="16" fill="#bdf25a"/>'
-                b'<text x="32" y="45" text-anchor="middle" font-family="Arial,sans-serif" '
-                b'font-size="38" font-weight="900" fill="#101e36">W</text></svg>'
+                b'<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+                b'<stop offset="0%" stop-color="#4f46e5"/><stop offset="100%" stop-color="#6366f1"/>'
+                b'</linearGradient></defs>'
+                b'<rect width="64" height="64" rx="16" fill="url(#g)"/>'
+                b'<text x="32" y="44" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" '
+                b'font-size="34" font-weight="700" fill="#ffffff">W</text></svg>'
             )
             self.send_response(200)
             self.send_header('Content-Type', 'image/svg+xml')
@@ -659,7 +794,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond({'error': '无效的本机地址'}, 403)
         allowed = (
             '/api/import', '/api/adapters/import', '/api/demo', '/api/wechat/start', '/api/wechat/save',
-            '/api/wechat/chats', '/api/wechat/sync-batch', '/api/backup', '/api/reports/start',
+            '/api/wechat/chats', '/api/wechat/sync-batch', '/api/wechat/quick-watch',
+            '/api/settings', '/api/settings/pick-folder',
+            '/api/backup', '/api/reports/start',
             '/api/history/start', '/api/auto/config', '/api/topics',
             '/api/ai/summarize', '/api/ask', '/api/briefings/generate', '/api/briefings/push',
             '/api/action-items/create', '/api/action-items/update', '/api/action-items/push-github',
@@ -684,6 +821,46 @@ class Handler(BaseHTTPRequestHandler):
             obj = json.loads(self.rfile.read(length))
             if not isinstance(obj, dict):
                 raise ValueError('请求必须是 JSON 对象')
+            if self.path == '/api/settings':
+                return self.respond(save_gui_settings(obj))
+            if self.path == '/api/settings/pick-folder':
+                chosen = pick_folder_dialog()
+                return self.respond({'path': chosen})
+            if self.path == '/api/wechat/quick-watch':
+                chat = str(obj.get('chat') or '').strip()
+                if not chat:
+                    raise ValueError('请选择或输入要持续监听的微信群聊或会话名称')
+                if not os.environ.get('WBOT_WECHAT_DIR', '').strip():
+                    raise ValueError('请先点击“自动检测微信目录”或选择本机微信文件夹')
+                # Persist GUI authorization for this chat
+                cur_chats = get_authorized_chats()
+                if chat not in cur_chats:
+                    cur_chats.append(chat)
+                save_gui_settings({'allow_any_chat': True, 'authorized_chats': cur_chats})
+                # Add to monitor sources if not already registered
+                existing = load_sources()
+                found_src = next((s for s in existing if s.get('kind') == 'wechat' and s.get('target') == chat), None)
+                interval = int(obj.get('interval_sec', 180) or 180)
+                if found_src:
+                    update_source_status(found_src['id'], enabled=True)
+                    src_id = found_src['id']
+                else:
+                    added = add_source(kind='wechat', name=chat, target=chat, interval_sec=interval, enabled=True)
+                    src_id = added['id']
+                MONITOR.configure(enabled=True, desktop_notify=bool(obj.get('desktop_notify', True)))
+                # Run immediate sync through MONITOR itself in a background thread to avoid competing with MONITOR's lock
+                threading.Thread(
+                    target=lambda sid=src_id: MONITOR.poll_once(force=True, source_id=sid),
+                    name='wbot-quick-watch-poll', daemon=True,
+                ).start()
+                return self.respond({
+                    'ok': True,
+                    'chat': chat,
+                    'source_id': src_id,
+                    'monitor': MONITOR.status(),
+                    'sync_job': None,
+                    'message': f'已开启对「{chat}」的持续监听（每 {interval} 秒自动巡检并桌面提醒，正在同步最新消息）',
+                })
             if self.path == '/api/wechat/chats':
                 return self.respond(list_wechat_chats())
             if self.path == '/api/wechat/sync-batch':
@@ -872,6 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     from core import DATA_ROOT
     (DATA_ROOT / 'runtime' / 'tmp').mkdir(parents=True, exist_ok=True)
+    apply_gui_settings_on_boot()
     host = '127.0.0.1'
     try:
         port = int(os.environ.get('WBOT_PORT', '8765'))

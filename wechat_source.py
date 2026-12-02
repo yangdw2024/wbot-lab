@@ -73,11 +73,13 @@ def _run_worker(payload_obj: dict) -> dict:
     env = os.environ.copy()
     env['PYTHONIOENCODING'] = 'utf-8'
     env['PYTHONDONTWRITEBYTECODE'] = '1'
-    cmd = (
-        [sys.executable, '--mode', 'worker']
-        if getattr(sys, 'frozen', False)
-        else [sys.executable, '-B', str(ROOT / 'wechat_reader_worker.py')]
-    )
+    if getattr(sys, 'frozen', False):
+        cmd = [sys.executable, '--mode', 'worker']
+    else:
+        py_exe = Path(sys.executable)
+        if py_exe.name.lower() == 'pythonw.exe' and py_exe.with_name('python.exe').is_file():
+            py_exe = py_exe.with_name('python.exe')
+        cmd = [str(py_exe), '-B', str(ROOT / 'wechat_reader_worker.py')]
     try:
         process = subprocess.run(
             cmd,

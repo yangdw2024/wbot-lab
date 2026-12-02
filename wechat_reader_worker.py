@@ -17,7 +17,7 @@ from pathlib import Path
 
 import wechat_crypto_guard as crypto_guard
 from core import DATA_ROOT, app_resource_root
-from wechat_snapshot import SnapshotError, discover_account, snapshot_account
+from wechat_snapshot import SnapshotError, discover_account, find_weixin_pids, snapshot_account
 from wal_guard import WalError
 
 ROOT = app_resource_root()
@@ -65,6 +65,10 @@ def _load_vendor():
 
 def _restricted_db(module, wal_states):
     class RestrictedDB(module.WeChatDB):
+        def _find_weixin_pids(self):
+            pids = find_weixin_pids()
+            return pids if pids else super()._find_weixin_pids()
+
         def _save_keys(self):
             return None
 
@@ -466,6 +470,9 @@ def run(target='', source_root=DEFAULT_SOURCE, *, action='sync_chat', since_seq:
 
 
 def main():
+    for stream in (sys.stdin, sys.stdout):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     sys.addaudithook(_offline_guard)
     try:
         request = json.loads(sys.stdin.read())
