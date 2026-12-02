@@ -50,6 +50,7 @@
     "scripts/install_desktop_shortcut.py",
     "scripts/install.ps1",
     "docs/assets/wbot-hub.ico",
+    "docs/assets/wbot-hub.png",
     "*.py",
     "*.js",
     "*.html",

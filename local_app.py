@@ -411,6 +411,18 @@ def _focus_wbot_window_windows() -> None:
                 h = rect.bottom - rect.top
                 if w < 1200 or h < 720:
                     user32.MoveWindow(hwnd, 80, 40, 1380, 880, True)
+            # Apply crisp Win32 titlebar & taskbar icon directly to override any stale browser favicon cache
+            ico_file = ROOT / 'docs' / 'assets' / 'wbot-hub.ico'
+            if ico_file.is_file():
+                try:
+                    h_small = user32.LoadImageW(None, str(ico_file), 1, 16, 16, 0x00000010)
+                    h_big = user32.LoadImageW(None, str(ico_file), 1, 32, 32, 0x00000010)
+                    if h_small:
+                        user32.SendMessageW(hwnd, 0x0080, 0, h_small)  # WM_SETICON ICON_SMALL
+                    if h_big:
+                        user32.SendMessageW(hwnd, 0x0080, 1, h_big)    # WM_SETICON ICON_BIG
+                except Exception:
+                    pass
             user32.SetForegroundWindow(hwnd)
     except Exception:
         pass
@@ -753,15 +765,13 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 if db is not None:
                     db.close()
-        if p.path == '/favicon.ico':
-            svg = (
+        if p.path in ('/favicon.ico', '/app-icon.svg'):
+            svg_path = ROOT / 'icon.svg'
+            svg = svg_path.read_bytes() if svg_path.is_file() else (
                 b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
-                b'<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
-                b'<stop offset="0%" stop-color="#4f46e5"/><stop offset="100%" stop-color="#6366f1"/>'
-                b'</linearGradient></defs>'
-                b'<rect width="64" height="64" rx="16" fill="url(#g)"/>'
-                b'<text x="32" y="44" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" '
-                b'font-size="34" font-weight="700" fill="#ffffff">W</text></svg>'
+                b'<rect x="2" y="2" width="60" height="60" rx="15" fill="#171717"/>'
+                b'<path d="M16 22a6 6 0 0 1 6-6h20a6 6 0 0 1 6 6v14a6 6 0 0 1-6 6H29l-8.5 6.5V42H22a6 6 0 0 1-6-6V22z" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linejoin="round"/>'
+                b'<path d="M24 31v-3M32 33v-8M40 31v-5" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/></svg>'
             )
             self.send_response(200)
             self.send_header('Content-Type', 'image/svg+xml')
@@ -770,6 +780,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(svg)
             return
+        if p.path == '/app-icon.png':
+            png_path = ROOT / 'docs' / 'assets' / 'wbot-hub.png'
+            if png_path.is_file():
+                data = png_path.read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/png')
+                self._security_headers()
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
         static = {
             '/': ('index.html', 'text/html'),
             '/style.css': ('style.css', 'text/css'),

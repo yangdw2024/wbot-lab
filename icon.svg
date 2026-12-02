@@ -1,17 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#064e3b"/>
-      <stop offset="100%" stop-color="#0f172a"/>
-    </linearGradient>
-    <linearGradient id="bub" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#34d399"/>
-      <stop offset="100%" stop-color="#10b981"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="14" fill="url(#bg3)"/>
-  <path d="M13 18a6 6 0 0 1 6-6h26a6 6 0 0 1 6 6v18a6 6 0 0 1-6 6H27l-10 8v-8h-2a2 2 0 0 1-2-2V18z" fill="url(#bub)" opacity="0.95"/>
-  <rect x="20" y="29" width="5" height="7" rx="1.5" fill="#064e3b"/>
-  <rect x="29.5" y="23" width="5" height="13" rx="1.5" fill="#064e3b"/>
-  <rect x="39" y="19" width="5" height="17" rx="1.5" fill="#064e3b"/>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#171717"/>
+  <path d="M16 22a6 6 0 0 1 6-6h20a6 6 0 0 1 6 6v14a6 6 0 0 1-6 6H29l-8.5 6.5V42H22a6 6 0 0 1-6-6V22z" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linejoin="round"/>
+  <path d="M24 31v-3M32 33v-8M40 31v-5" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/>
 </svg>

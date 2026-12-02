@@ -113,10 +113,13 @@ def run_tray(*, port: int = 8765, open_browser: bool = False) -> None:
 
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
-    img = Image.new('RGB', (64, 64), '#101e36')
+    img = Image.new('RGBA', (64, 64), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.rectangle([10, 10, 54, 54], fill='#bdf25a')
-    draw.text((22, 20), 'W', fill='#101e36')
+    draw.rounded_rectangle([4, 4, 60, 60], radius=14, fill=(23, 23, 23, 255))
+    draw.rounded_rectangle([14, 15, 50, 42], radius=7, outline=(255, 255, 255, 255), width=3)
+    draw.rectangle([23, 26, 26, 34], fill=(255, 255, 255, 255))
+    draw.rectangle([30, 22, 33, 35], fill=(255, 255, 255, 255))
+    draw.rectangle([37, 25, 40, 34], fill=(255, 255, 255, 255))
 
     def on_open(icon, item):
         local_app.open_isolated_browser(url)

@@ -1,8 +1,8 @@
 /* W-BOT Hub lightweight offline app-shell Service Worker.
  * Strictly caches only static UI shell assets and NEVER caches /api/* responses.
  */
-const CACHE_NAME = 'wbot-hub-shell-v0.5.0';
-const SHELL_ASSETS = ['/', '/style.css', '/app.js', '/manifest.json'];
+const CACHE_NAME = 'wbot-hub-shell-v1.0.2';
+const SHELL_ASSETS = ['/', '/style.css', '/app.js', '/manifest.json', '/app-icon.svg'];
 
 self.addEventListener('install', event => {
   event.waitUntil(

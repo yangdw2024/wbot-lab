@@ -284,9 +284,9 @@ async function loadBoards() {
     }
     const maxH = Math.max(...b.hourly_heatmap.map(x => x.count), 1);
     const heatHtml = b.hourly_heatmap.map(h => {
-      const alpha = (0.08 + 0.88 * (h.count / maxH)).toFixed(2);
-      const fg = Number(alpha) > 0.55 ? '#fff' : '#0f172a';
-      return `<div class="heat-cell" style="background:rgba(51,92,239,${alpha});color:${fg}"><b>${esc(h.hour)}</b><small>${num(h.count)}</small></div>`;
+      const alpha = (0.06 + 0.86 * (h.count / maxH)).toFixed(2);
+      const fg = Number(alpha) > 0.52 ? '#fff' : '#171717';
+      return `<div class="heat-cell" style="background:rgba(23,23,23,${alpha});color:${fg}"><b>${esc(h.hour)}</b><small>${num(h.count)}</small></div>`;
     }).join('');
     const renderBoardRows = (items, getLabel, getVal, getMeta) => items.length
       ? items.map((x, i) => `<div class="rankmini"><span class="miniindex">${String(i + 1).padStart(2, '0')}</span><span class="mininame">${esc(getLabel(x))}</span><div class="minibar"><b style="width:${100 * getVal(x) / Math.max(getVal(items[0]), 1)}%"></b></div><span class="minicount">${num(getVal(x))}${getMeta ? ' · ' + esc(getMeta(x)) : ''}</span></div>`).join('')
@@ -1079,7 +1079,20 @@ $('closeApp').addEventListener('click', async () => {
 $('autoToggle').addEventListener('click', toggleAuto);
 $('discoverChats').addEventListener('click', discoverWechatChats);
 $('quickWatchBtn').addEventListener('click', () => quickWatchChat());
-$('wxConnBadge').addEventListener('click', () => { view('report'); $('wxDirInput')?.focus?.(); });
+$('wxConnBadge').addEventListener('click', () => {
+  view('report');
+  if ($('wxConnectBody')) {
+    state.wxConfigManuallyToggled = true;
+    $('wxConnectBody').hidden = false;
+  }
+  $('wxDirInput')?.focus?.();
+});
+$('wxToggleConfigBtn').addEventListener('click', () => {
+  if ($('wxConnectBody')) {
+    state.wxConfigManuallyToggled = true;
+    $('wxConnectBody').hidden = !$('wxConnectBody').hidden;
+  }
+});
 $('wxDetectBtn').addEventListener('click', async () => {
   $('wxDetectBtn').disabled = true;
   try {
@@ -1169,6 +1182,8 @@ $('now').textContent = new Date().toLocaleDateString('zh-CN');
 function renderWxConnState(s) {
   const badge = $('wxConnBadge');
   const statusChip = $('wxConnectStatusText');
+  const summary = $('wxDirSummary');
+  const body = $('wxConnectBody');
   if ($('wxDirInput') && s.wechat_dir !== undefined) $('wxDirInput').value = s.wechat_dir || '';
   if ($('wxAllowAnyCheck') && s.allow_any_chat !== undefined) $('wxAllowAnyCheck').checked = !!s.allow_any_chat;
   if ($('wxTzSelect') && s.timezone) {
@@ -1179,15 +1194,24 @@ function renderWxConnState(s) {
   const connected = !!s.wechat_dir;
   const wxRun = s.wechat_running;
   const label = connected
-    ? (wxRun === false ? '微信目录已连 · 请登录微信' : '● 微信已连接')
+    ? (wxRun === false ? '微信目录已连 · 请登录微信' : '微信已连接')
     : '未连接微信 · 点击设置';
   if (badge) {
     badge.textContent = label;
     badge.className = 'wxpill ' + (connected ? 'connected' : 'disconnected');
   }
   if (statusChip) {
-    statusChip.textContent = connected ? (wxRun === false ? '目录已配置（微信未运行）' : '已连接 · 微信运行中') : '未配置目录';
+    statusChip.textContent = connected ? (wxRun === false ? '目录已连 · 微信未运行' : '已连接 · 微信运行中') : '未配置目录';
     statusChip.className = 'chip ' + (connected ? 'tier-official' : 'tier-community');
+  }
+  if (summary) {
+    summary.textContent = connected
+      ? `${s.wechat_dir} · ${s.timezone || 'Asia/Shanghai'}`
+      : '请点击右侧“修改目录与时区”选择本机微信数据目录';
+  }
+  // Auto-collapse configuration form once connected so the main screen stays calm and clean
+  if (body && state.wxConfigManuallyToggled === undefined) {
+    body.hidden = connected;
   }
 }
 

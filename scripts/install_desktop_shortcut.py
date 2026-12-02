@@ -1,4 +1,4 @@
-"""Create a zero-console, zero-CLI Windows Desktop Shortcut (.lnk) and crisp app icon for W-BOT Hub."""
+"""Create a zero-console, zero-CLI Windows Desktop Shortcut (.lnk) and minimalist app icon for W-BOT Hub."""
 from __future__ import annotations
 
 import argparse
@@ -11,34 +11,32 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def generate_app_icon(out_ico: Path) -> Path:
-    """Generate a crisp Indigo gradient rounded-square 'W' Windows .ico file."""
+    """Generate a crisp minimalist dark-graphite (#171717) chat-pulse .ico & .png icon."""
     out_ico.parent.mkdir(parents=True, exist_ok=True)
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 
-    size = 256
-    img = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+    # Supersample at 512px then downscale with LANCZOS for razor-sharp anti-aliased edges
+    s = 512
+    img = Image.new('RGBA', (s, s), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    # Indigo gradient vertical fill inside rounded rectangle mask
-    mask = Image.new('L', (size, size), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([12, 12, size - 12, size - 12], radius=56, fill=255)
-    grad = Image.new('RGBA', (size, size))
-    gdraw = ImageDraw.Draw(grad)
-    for y in range(size):
-        t = y / (size - 1)
-        r = int(79 + (99 - 79) * t)
-        g = int(70 + (102 - 70) * t)
-        b = int(229 + (241 - 229) * t)
-        gdraw.line([(0, y), (size, y)], fill=(r, g, b, 255))
-    img.paste(grad, (0, 0), mask)
 
-    # Draw crisp white 'W' polygon (font-independent, razor sharp at every icon size)
-    w_pts = [
-        (56, 76), (82, 76), (102, 152), (120, 96), (136, 96),
-        (154, 152), (174, 76), (200, 76), (168, 186), (144, 186),
-        (128, 132), (112, 186), (88, 186),
-    ]
-    draw.polygon(w_pts, fill=(255, 255, 255, 255))
-    img.save(out_ico, format='ICO', sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])
+    # Dark graphite rounded square (#171717) with subtle inner rim
+    draw.rounded_rectangle([16, 16, s - 16, s - 16], radius=120, fill=(23, 23, 23, 255))
+    draw.rounded_rectangle([18, 18, s - 18, s - 18], radius=118, outline=(46, 46, 46, 255), width=4)
+
+    # Crisp white minimalist speech-bubble frame (rounded rect + tail)
+    draw.rounded_rectangle([118, 122, 394, 336], radius=48, outline=(255, 255, 255, 255), width=26)
+    # Minimalist pulse bars inside the bubble (3 crisp white vertical capsules)
+    draw.rounded_rectangle([182, 214, 214, 270], radius=16, fill=(255, 255, 255, 255))
+    draw.rounded_rectangle([240, 178, 272, 282], radius=16, fill=(255, 255, 255, 255))
+    draw.rounded_rectangle([298, 200, 330, 270], radius=16, fill=(255, 255, 255, 255))
+    # Clean bottom-left pointer dot / accent
+    draw.polygon([(176, 330), (176, 392), (242, 330)], fill=(255, 255, 255, 255))
+
+    img256 = img.resize((256, 256), Image.Resampling.LANCZOS)
+    img256.save(out_ico, format='ICO', sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])
+    out_png = out_ico.with_suffix('.png')
+    img256.save(out_png, format='PNG')
     return out_ico
 
 
