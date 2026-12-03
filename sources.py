@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from core import DATA_ROOT
-from wechat_source import get_authorized_chats
+from wechat_source import get_authorized_chats, is_chat_authorized
 
 DEFAULT_ALERT_RULES = [
     {
@@ -122,6 +122,8 @@ def add_source(
         raise ValueError('信息源目标不能为空且不能超过 500 字符')
     if kind == 'web':
         target = _validate_web_url(target)
+    elif kind == 'wechat' and not is_chat_authorized(target):
+        raise PermissionError('只能添加启动时明确授权的微信会话（--chat / --group 或 --allow-all-chats）')
     name = str(name or '').strip() or (urlparse(target).netloc if kind == 'web' else target)
     if len(name) > 120:
         raise ValueError('信息源名称不能超过 120 字符')

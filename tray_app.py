@@ -20,7 +20,7 @@ def run_doctor(*, wechat_dir: str = '') -> dict:
         'detail': f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}',
     })
     # 2. Required/optional modules
-    for mod, required in (('cryptography', True), ('zstandard', True), ('zoneinfo', True), ('PIL', False), ('mcp', False)):
+    for mod, required in (('cryptography', False), ('zstandard', False), ('zoneinfo', True), ('PIL', False), ('mcp', False)):
         found = importlib.util.find_spec(mod) is not None
         checks.append({'name': f'pkg:{mod}', 'ok': found or not required, 'required': required, 'installed': found})
 

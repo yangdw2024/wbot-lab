@@ -27,10 +27,10 @@ function printHelp() {
   console.log(`${PKG_JSON.name} v${PKG_JSON.version} — One-click skill installer for ${SKILL_NAME}
 
 Usage:
-  npx -y ${PKG_NAME} [install] [--all] [--targets dsh,claude,codex,cursor,agents,antigravity] [--dir <path>] [--dry-run]
-  npx -y ${PKG_NAME} status
-  npx -y ${PKG_NAME} uninstall [--all] [--targets ...] [--dir <path>]
-  npx -y ${PKG_NAME} path
+  npx -y -p ${PKG_NAME} wbot-setup [install] [--all] [--targets dsh,claude,codex,cursor,agents,antigravity] [--dir <path>] [--dry-run]
+  npx -y -p ${PKG_NAME} wbot-setup status
+  npx -y -p ${PKG_NAME} wbot-setup uninstall [--all] [--targets ...] [--dir <path>]
+  npx -y -p ${PKG_NAME} wbot-setup path
 
 Options:
   --all              Install/uninstall across all supported AI agent directories

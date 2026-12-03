@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import msvcrt
 import os
 import subprocess
 import sys
@@ -42,6 +41,13 @@ def allow_any_chat() -> bool:
     return os.environ.get('WBOT_ALLOW_ANY_CHAT', '').strip() == '1'
 
 
+def is_chat_authorized(chat_name: str) -> bool:
+    clean = str(chat_name or '').strip()
+    if not clean:
+        return False
+    return allow_any_chat() or (clean in get_authorized_chats())
+
+
 @contextlib.contextmanager
 def _sync_lock():
     """Keep two user-triggered readers from sharing the temporary workspace."""
@@ -52,15 +58,27 @@ def _sync_lock():
             stream.write(b'0')
             stream.flush()
         stream.seek(0)
-        try:
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError as exc:
-            raise RuntimeError('已有微信同步正在运行，请等待结束') from exc
-        try:
-            yield
-        finally:
-            stream.seek(0)
-            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        if os.name == 'nt':
+            import msvcrt
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise RuntimeError('已有微信同步正在运行，请等待结束') from exc
+            try:
+                yield
+            finally:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            try:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise RuntimeError('已有微信同步正在运行，请等待结束') from exc
+            try:
+                yield
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
 def _run_worker(payload_obj: dict) -> dict:

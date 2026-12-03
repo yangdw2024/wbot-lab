@@ -352,14 +352,10 @@ class CryptoGuardTests(unittest.TestCase):
 
 
 class SourceBoundaryTests(unittest.TestCase):
-    def test_restricted_reader_disables_key_persistence_and_account_switch(self):
-        fake=types.SimpleNamespace(WeChatDB=object,_decrypt_page=lambda *a:None)
-        restricted=wechat_reader_worker._restricted_db(fake,{})()
-        self.assertEqual(restricted._stable_key_dirs(),[])
-        self.assertIsNone(restricted._save_keys())
-        self.assertFalse(restricted._try_other_accounts())
-        self.assertFalse(restricted._select_account_by_keys(set()))
-        self.assertIsNone(restricted.extract_master_key())
+    def test_vendor_memory_extraction_removed_and_worker_fails_closed(self):
+        self.assertFalse((ROOT / 'vendor' / 'wechat_db_source').exists())
+        with self.assertRaises(wechat_reader_worker.ReadError):
+            wechat_reader_worker.run('测试群', source_root=str(ROOT))
 
     def test_cleanup_refuses_paths_outside_the_owned_session(self):
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
@@ -575,7 +571,7 @@ class HttpWorkflowTests(unittest.TestCase):
 class McpProcessTests(unittest.TestCase):
     def test_invalid_frame_then_utf8_tools_list(self):
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
-            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'media_pipeline.py', 'semantic_search.py', 'ops.py', 'plugins.py', 'task_queue.py', 'tray_app.py', 'mcp_server.py'):
+            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'media_pipeline.py', 'semantic_search.py', 'ops.py', 'plugins.py', 'task_queue.py', 'web_ingest.py', 'tray_app.py', 'mcp_server.py'):
                 shutil.copy2(ROOT / name, Path(tmp) / name)
             env = os.environ.copy()
             env.pop('PYTHONIOENCODING', None)
@@ -594,7 +590,7 @@ class McpProcessTests(unittest.TestCase):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
-            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'media_pipeline.py', 'semantic_search.py', 'ops.py', 'plugins.py', 'task_queue.py', 'tray_app.py', 'mcp_server.py'):
+            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'media_pipeline.py', 'semantic_search.py', 'ops.py', 'plugins.py', 'task_queue.py', 'web_ingest.py', 'tray_app.py', 'mcp_server.py'):
                 shutil.copy2(ROOT / name, Path(tmp) / name)
             async def run_client():
                 params=StdioServerParameters(command=sys.executable,args=['-B',str(Path(tmp)/'mcp_server.py')],
@@ -787,7 +783,11 @@ class UpgradeFeatureTests(unittest.TestCase):
         t.start()
         try:
             url = f'http://127.0.0.1:{port}/hook'
-            ok = test_webhook(url)
+            # Default SSRF guard must block loopback webhook targets
+            self.assertFalse(test_webhook(url))
+            self.assertEqual(len(received), 0)
+
+            ok = test_webhook(url, allow_local=True)
             self.assertTrue(ok)
             self.assertEqual(len(received), 1)
             self.assertEqual(received[0]['source'], 'wbot-lab')
@@ -797,11 +797,69 @@ class UpgradeFeatureTests(unittest.TestCase):
             self.assertEqual(_build_webhook_payload('https://open.feishu.cn/open-apis/bot/v2/hook/x', sample)['msg_type'], 'text')
             self.assertEqual(_build_webhook_payload('https://oapi.dingtalk.com/robot/send?access_token=x', sample)['msgtype'], 'text')
             self.assertIn('content', _build_webhook_payload('https://discord.com/api/webhooks/1/2', sample))
-            self.assertTrue(dispatch_webhook(url, sample))
+            self.assertFalse(dispatch_webhook(url, sample))
+            self.assertTrue(dispatch_webhook(url, sample, allow_local=True))
             self.assertEqual(len(received), 2)
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_v110_security_and_cross_platform_boundaries(self):
+        import ast
+        import socket
+        import urllib.error
+        import urllib.request
+        import sources
+        import task_queue
+        import web_ingest
+        from monitor import dispatch_webhook
+
+        # 1. wechat_source has no unconditional top-level msvcrt import
+        ws_tree = ast.parse((ROOT / 'wechat_source.py').read_text(encoding='utf-8'))
+        top_imports = [
+            alias.name
+            for node in ws_tree.body
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        ]
+        self.assertNotIn('msvcrt', top_imports)
+
+        # 2. Unauthorized chat cannot be added via sources.add_source or listed via /api/wechat/chats
+        with mock.patch.dict(os.environ, {'WBOT_ALLOW_ANY_CHAT': '', 'WBOT_CHATS': '', 'WBOT_GROUP': '合成测试群'}):
+            with self.assertRaises(PermissionError):
+                sources.add_source(kind='wechat', name='未授权群', target='未授权群')
+
+            srv = local_app.ThreadingHTTPServer(('127.0.0.1', 0), local_app.Handler)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                conn.request('GET', '/api/session')
+                tok = json.loads(conn.getresponse().read().decode('utf-8'))['token']
+                conn.request('POST', '/api/wechat/chats', body='{}', headers={
+                    'Content-Type': 'application/json',
+                    'X-WBOT-Token': tok,
+                })
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 403)
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+        # 3. Fail-closed SSRF: loopback/link-local, DNS gaierror, and 302 redirect to 127.0.0.1
+        self.assertFalse(dispatch_webhook('http://169.254.169.254/latest/meta-data', [{'rule_name': 'x', 'snippet': 'y'}]))
+        self.assertFalse(task_queue.push_briefing_to_webhook('http://127.0.0.1:9000/hook', {'id': 'b1', 'summary': 'hi'}))
+        with mock.patch.object(socket, 'getaddrinfo', side_effect=socket.gaierror('nxdomain')):
+            with self.assertRaises(ValueError):
+                web_ingest.check_safe_remote_url('https://unresolvable.invalid/feed.xml')
+
+        handler = web_ingest._SafeRedirectHandler(allow_local=False)
+        orig_req = urllib.request.Request('https://93.184.216.34/start')
+        with self.assertRaises(urllib.error.URLError):
+            handler.redirect_request(orig_req, None, 302, 'Found', {}, 'http://127.0.0.1:8080/internal')
 
 
 if __name__ == '__main__':

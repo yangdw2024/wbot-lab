@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "W-BOT Lab 聊天情报工作台",
-    "description": "本地优先聊天数据分析、多维榜单可视化、Bug/待办看板、25 工具 stdio MCP 服务器与 wbot-chat-intel 工作流技能包。",
+    "description": "面向 DSH 的 wbot-chat-intel 工作流技能包：配合本机 Python 3.10+ 可运行聊天数据分析看板、Bug/待办看板及 26 工具 stdio MCP 服务（基于官方导出 CSV/JSON/TXT/HTML 与公开 Web/RSS，不含进程内存读密钥模块）。",
     "detail": "docs/DETAIL.md"
   }
 }

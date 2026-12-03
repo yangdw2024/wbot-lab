@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "W-BOT Lab chat intelligence",
-    "description": "Local-first chat analytics, visual boards, Bug/TODO kanban, stdio MCP server, and wbot-chat-intel skill bundle for DeepSeek Harness.",
+    "title": "W-BOT Lab Chat Intelligence",
+    "description": "DSH skill bundle (`wbot-chat-intel`): pairs with local Python 3.10+ for offline chat analytics, Bug/TODO kanban, and a 26-tool stdio MCP server over official CSV/JSON/TXT/HTML exports and Web/RSS feeds (no process-memory key extraction bundled).",
     "detail": "docs/DETAIL.md"
   }
 }

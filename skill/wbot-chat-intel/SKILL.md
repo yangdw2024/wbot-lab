@@ -78,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File scripts\one_click_wbot.ps1 -Mode web -D
 - 用 `report_export.export_all_reports(..., since_date=...)` 增量导出日/周/月/年 Markdown 报告。
 
 ### 第 5 步：可选配置 MCP 供 AI 客户端长期调用
-生成指向同一 `--data-dir` 的 stdio MCP 配置（默认仅开放 12 个本地只读工具；仅在用户明确需要时才加 `--enable-live-sync`）：
+生成指向同一 `--data-dir` 的 stdio MCP 配置（默认仅开放 26 个本地只读与分析工具；仅在用户明确需要时才加 `--enable-live-sync`）：
 ```json
 {
   "mcpServers": {
@@ -101,4 +101,4 @@ powershell -ExecutionPolicy Bypass -File scripts\one_click_wbot.ps1 -Mode web -D
 ## 4. 泛化到其他项目与数据源
 - 详细字段映射与跨平台适配器写法见 `references/adapter-generalization.md`。
 - 内置 `adapters.py` 已原生支持 **Telegram Desktop JSON**、**DiscordChatExporter JSON / 官方数据包 CSV**、**Slack 频道 JSON**、**GitHub Issues/PR JSON** 及 **Markdown/Obsidian 笔记**；也可通过 `media_pipeline.py`（及 MCP `list_media_jobs` / `submit_media_text`）将语音转写/图片 OCR 文本写回 `media_text` 并同步入 FTS5 与语义向量检索。
-- `v1.0.0` 已具备 **Open-Core 连接器分层**（`plugins.py`）、**混合语义检索**（`semantic_search.py`：FTS5 + 零联网语义向量 RRF 融合）、**持久化任务队列与定时简报 Webhook 推送**（`task_queue.py`）、**脱敏诊断包**（`ops.py`）以及 **Windows 独立便携桌面包**（`scripts/build_windows.py` 产出免 Python/Node 的 `W-BOT-Hub.exe`）；MCP 服务现提供 **25 个基础工具**（含 `hybrid_search`、`build_semantic_index`、`list_connectors`、`export_action_item_github`、`export_diagnostics`）。
+- `v1.1.0` 已具备 **Open-Core 连接器分层**（`plugins.py`）、**混合语义检索**（`semantic_search.py`：FTS5 + 零联网语义向量 RRF 融合）、**持久化任务队列与定时简报 Webhook 推送**（`task_queue.py`）、**脱敏诊断包**（`ops.py`）以及 **Windows 独立便携桌面包**（`scripts/build_windows.py` 产出免 Python/Node 的 `W-BOT-Hub.exe`）；MCP 服务现提供 **26 个基础工具**（含 `hybrid_search`、`build_semantic_index`、`list_connectors`、`export_action_item_github`、`export_diagnostics`）。

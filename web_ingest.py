@@ -13,7 +13,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 from core import (
@@ -71,8 +71,20 @@ class _TextExtractor(HTMLParser):
             self.text_parts.append(clean)
 
 
-_FAKE_IP_V4 = ipaddress.ip_network('198.18.0.0/15')
-_FAKE_IP_V6 = ipaddress.ip_network('2001:2::/48')
+_CGNAT_V4 = ipaddress.ip_network('100.64.0.0/10')
+
+
+def _is_blocked_ip(ip_obj) -> bool:
+    if ip_obj.version == 4 and ip_obj in _CGNAT_V4:
+        return True
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
 
 
 def _check_safe_remote_url(url: str, *, allow_local: bool = False) -> None:
@@ -81,24 +93,61 @@ def _check_safe_remote_url(url: str, *, allow_local: bool = False) -> None:
         raise ValueError('仅支持 http/https 网址')
     if allow_local:
         return
-    host = parsed.hostname.lower()
-    if host in ('localhost', '127.0.0.1', '::1'):
+    host = parsed.hostname.lower().rstrip('.')
+    if host == 'localhost' or host.endswith('.localhost') or host in ('127.0.0.1', '::1', '0.0.0.0'):
         raise ValueError('默认禁止抓取本机回环地址，以免误访问本地服务')
     try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == 'https' else 80))
-    except socket.gaierror:
+        ip_lit = ipaddress.ip_address(host.split('%')[0])
+    except ValueError:
+        ip_lit = None
+    if ip_lit is not None:
+        if _is_blocked_ip(ip_lit):
+            raise ValueError(f'安全护栏已拦截内网或保留地址 ({ip_lit})')
         return
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == 'https' else 80))
+    except socket.gaierror as exc:
+        raise ValueError('无法解析目标主机名，已按安全策略拒绝请求') from exc
+    if not infos:
+        raise ValueError('无法解析目标主机名，已按安全策略拒绝请求')
     for info in infos:
         ip_str = info[4][0].split('%')[0]
         try:
             ip = ipaddress.ip_address(ip_str)
-            if (ip.version == 4 and ip in _FAKE_IP_V4) or (ip.version == 6 and ip in _FAKE_IP_V6):
-                continue
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            if _is_blocked_ip(ip):
                 raise ValueError(f'安全护栏已拦截内网或保留地址 ({ip_str})')
         except ValueError as exc:
             if '安全护栏' in str(exc):
                 raise
+
+
+check_safe_remote_url = _check_safe_remote_url
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, *, allow_local: bool = False, max_redirects: int = 5):
+        super().__init__()
+        self.allow_local = allow_local
+        self.max_redirects = max_redirects
+        self._redirects = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._redirects += 1
+        if self._redirects > self.max_redirects:
+            raise urllib.error.URLError('重定向次数过多')
+        resolved = urljoin(req.full_url, newurl)
+        try:
+            check_safe_remote_url(resolved, allow_local=self.allow_local)
+        except ValueError as exc:
+            raise urllib.error.URLError(str(exc)) from exc
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def safe_urlopen(req, *, timeout: float = 15, allow_local: bool = False, max_redirects: int = 5):
+    target_url = req.full_url if hasattr(req, 'full_url') else str(req)
+    check_safe_remote_url(target_url, allow_local=allow_local)
+    opener = urllib.request.build_opener(_SafeRedirectHandler(allow_local=allow_local, max_redirects=max_redirects))
+    return opener.open(req, timeout=timeout)
 
 
 def _local_ts(raw_dt: str = '') -> tuple[str, str]:
@@ -227,7 +276,7 @@ def fetch_and_ingest_web_source(conn, source: dict, *, opener=None, allow_local:
             headers['Authorization'] = token_val if ' ' in token_val else f'Bearer {token_val}'
 
     req = urllib.request.Request(url, headers=headers, method='GET')
-    open_fn = opener or urllib.request.urlopen
+    open_fn = opener or (lambda r, timeout=20: safe_urlopen(r, timeout=timeout, allow_local=allow_local))
     new_etag = source.get('etag')
     new_last_mod = source.get('last_modified')
     try:

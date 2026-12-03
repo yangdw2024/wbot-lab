@@ -139,67 +139,7 @@ def extract_visible_snippets(image, expected_group, *, engine=None, main_window=
 
 
 def _foreground_wechat_rect(expected_group):
-    if sys.platform != 'win32':
-        raise CaptureError('当前版本只支持 Windows 微信窗口读取')
-    from ctypes import wintypes
-    user32 = ctypes.WinDLL('user32', use_last_error=True)
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    user32.GetForegroundWindow.restype = wintypes.HWND
-    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-    user32.GetWindowTextW.restype = ctypes.c_int
-    user32.IsWindowVisible.argtypes = [wintypes.HWND]
-    user32.IsIconic.argtypes = [wintypes.HWND]
-    user32.WindowFromPoint.argtypes = [wintypes.POINT]
-    user32.WindowFromPoint.restype = wintypes.HWND
-    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
-    user32.GetAncestor.restype = wintypes.HWND
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    try:
-        user32.SetProcessDPIAware()
-    except Exception:
-        pass
-    hwnd = user32.GetForegroundWindow()
-    if not hwnd or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
-        raise CaptureError('请切换到已显示的微信窗口，确保窗口没有最小化')
-    pid = wintypes.DWORD()
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    process = kernel32.OpenProcess(0x1000, False, pid.value)
-    if not process:
-        raise CaptureError('无法确认前台窗口所属程序，请以相同权限运行微信和本工具')
-    try:
-        size = wintypes.DWORD(32768)
-        image_name = ctypes.create_unicode_buffer(size.value)
-        if not kernel32.QueryFullProcessImageNameW(process, 0, image_name, ctypes.byref(size)):
-            raise CaptureError('无法确认前台窗口所属程序')
-        exe = Path(image_name.value).name.casefold()
-    finally:
-        kernel32.CloseHandle(process)
-    if exe not in ('weixin.exe', 'wechat.exe'):
-        raise CaptureError('采集时微信不是前台窗口，请在倒计时内切换到指定群聊')
-    title_buf = ctypes.create_unicode_buffer(512)
-    user32.GetWindowTextW(hwnd, title_buf, len(title_buf))
-    title = title_buf.value
-    main_window = _normalize_title(expected_group) not in _normalize_title(title)
-    rect = wintypes.RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-        raise CaptureError('无法获取微信窗口的位置')
-    if rect.right - rect.left < 360 or rect.bottom - rect.top < 300:
-        raise CaptureError('微信窗口太小，请放大窗口后重试')
-    # Reject obviously occluded or off-screen windows. This is a conservative
-    # sample, not proof that every pixel is unobscured.
-    for fx in (0.35, 0.60, 0.85):
-        for fy in (0.15, 0.40, 0.65):
-            point = wintypes.POINT(int(rect.left + (rect.right-rect.left)*fx),
-                                   int(rect.top + (rect.bottom-rect.top)*fy))
-            child = user32.WindowFromPoint(point)
-            if not child or user32.GetAncestor(child, 2) != hwnd:
-                raise CaptureError('微信窗口可能被遮挡或移出屏幕，请完整显示后重试')
-    return (rect.left, rect.top, rect.right, rect.bottom), main_window
+    raise CaptureError('本发行版已移除本机微信窗口进程句柄检查功能，请使用官方导出文件导入或离线图片分析。')
 
 
 def capture_current_window(expected_group, on_phase=None):

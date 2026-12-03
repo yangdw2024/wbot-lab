@@ -21,8 +21,6 @@ from wechat_snapshot import SnapshotError, discover_account, find_weixin_pids, s
 from wal_guard import WalError
 
 ROOT = app_resource_root()
-VENDOR = ROOT / 'vendor' / 'wechat_db_source' / 'db.py'
-VENDOR_SHA256 = 'e67f961e006f8b1333bfdd54d0709d03060a0b8035852aba41d68b2c827970bd'
 DEFAULT_SOURCE = os.environ.get('WBOT_WECHAT_DIR', '').strip()
 STAGE = '初始化'
 
@@ -45,81 +43,6 @@ class QuietLogger:
 def _offline_guard(event, args):
     if event.startswith('socket.'):
         raise PermissionError('历史读取工作进程不允许网络访问')
-
-
-def _load_vendor():
-    if not VENDOR.is_file() or hashlib.sha256(VENDOR.read_bytes()).hexdigest() != VENDOR_SHA256:
-        raise ReadError('已审查的数据库读取模块缺失或校验不一致')
-    package = types.ModuleType('wechatauto')
-    package.__path__ = [str(VENDOR.parent)]
-    logger = types.ModuleType('wechatauto.logger')
-    logger.wxlog = QuietLogger()
-    sys.modules['wechatauto'] = package
-    sys.modules['wechatauto.logger'] = logger
-    spec = importlib.util.spec_from_file_location('wechatauto.db', VENDOR)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules['wechatauto.db'] = module
-    spec.loader.exec_module(module)
-    return module, logger.wxlog
-
-
-def _restricted_db(module, wal_states):
-    class RestrictedDB(module.WeChatDB):
-        def _find_weixin_pids(self):
-            pids = find_weixin_pids()
-            return pids if pids else super()._find_weixin_pids()
-
-        def _save_keys(self):
-            return None
-
-        def _stable_key_dirs(self):
-            return []
-
-        def _try_other_accounts(self):
-            return False
-
-        def _select_account_by_keys(self, candidates):
-            return False
-
-        def _all_key_candidates(self):
-            return set()
-
-        def extract_master_key(self):
-            return None
-
-        def _auto_diagnose_key_failure(self, rel):
-            return None
-
-        def _decrypt_file(self, src, dst, key):
-            return crypto_guard.decrypt_database(src, dst, key, module._decrypt_page)
-
-        def _merge_wal(self, dst, wal_path, key, from_frame):
-            if from_frame != 0:
-                raise ReadError('增量 WAL 状态不适用于一次性快照')
-            state = wal_states.get(str(Path(wal_path)))
-            if state is None:
-                raise ReadError('缺少 WAL 提交范围校验结果')
-            with Path(str(wal_path)[:-4]).open('rb') as source:
-                first_page = source.read(4096)
-            return crypto_guard.apply_committed_wal(dst, wal_path, key, first_page, state, module._decrypt_page)
-
-        def _open(self, rel):
-            conn = super()._open(rel)
-            src = self._db_path(rel)
-            state = wal_states.get(str(Path(src + '-wal')))
-            if state is not None:
-                stamp = Path(self.workdir) / (rel.replace(os.sep, '__') + '.stamp')
-                try:
-                    applied = int(stamp.read_text(encoding='utf-8').split(',')[-1])
-                except Exception:
-                    conn.close()
-                    raise ReadError('无法核验 WAL 合并状态')
-                if applied != state['committed_frames']:
-                    conn.close()
-                    raise ReadError('WAL 合并不完整，已停止读取')
-            return conn
-
-    return RestrictedDB
 
 
 def _md5_hex(text: str) -> str:
@@ -363,110 +286,7 @@ def _safe_cleanup(session, base):
 
 
 def run(target='', source_root=DEFAULT_SOURCE, *, action='sync_chat', since_seq: int = 0, batch_items=None):
-    global STAGE
-    if sys.platform != 'win32':
-        raise ReadError('仅支持 Windows 微信')
-    if action not in ('sync_chat', 'sync_batch', 'list_chats'):
-        raise ReadError('不支持的读取动作')
-    if action == 'sync_chat' and (not isinstance(target, str) or not target.strip() or len(target) > 120):
-        raise ReadError('目标会话名称无效')
-    if action == 'sync_batch' and (not isinstance(batch_items, list) or not batch_items):
-        raise ReadError('批量同步参数无效')
-    if not source_root or not Path(source_root).is_absolute():
-        raise ReadError('请通过 --wechat-dir 指定微信数据的绝对路径')
-    base = DATA_ROOT / 'runtime' / 'wechat_tmp'
-    base.mkdir(parents=True, exist_ok=True)
-    base = base.resolve(strict=True)
-    if not base.is_relative_to(DATA_ROOT):
-        raise ReadError('临时目录必须位于指定的数据目录内')
-    session = Path(tempfile.mkdtemp(prefix='session_', dir=str(base))).resolve()
-    result = None
-    try:
-        STAGE = '临时环境'
-        for name in ('tmp', 'appdata', 'localappdata', 'profile'):
-            (session / name).mkdir()
-        os.environ.update({
-            'TMP': str(session / 'tmp'), 'TEMP': str(session / 'tmp'), 'TMPDIR': str(session / 'tmp'),
-            'APPDATA': str(session / 'appdata'), 'LOCALAPPDATA': str(session / 'localappdata'),
-            'USERPROFILE': str(session / 'profile'), 'WECHATAUTO_KEYS_DIR': str(session / 'no_key_cache'),
-        })
-        tempfile.tempdir = str(session / 'tmp')
-        STAGE = '数据库快照'
-        real_account, _, _ = discover_account(source_root)
-        real_wxid = re.sub(r'_\w{4}$', '', real_account.name)
-        snapshot, account, wal_states, shard_count = snapshot_account(source_root, session)
-        STAGE = '加载读取模块'
-        module, logger = _load_vendor()
-        RestrictedDB = _restricted_db(module, wal_states)
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            STAGE = '读取并验证密钥'
-            db = RestrictedDB(
-                db_dir=str(snapshot), account=account, workdir=str(session / 'decrypted'),
-                keys_file=str(session / 'no_key_cache' / 'keys.json'),
-            )
-            if db.unkeyed:
-                raise ReadError('部分数据库密钥无法验证；未读取或导入聊天记录')
-            wal_frames = sum(s['committed_frames'] for s in wal_states.values())
-            if action == 'list_chats':
-                STAGE = '列出可读取会话'
-                chats, self_info = _list_chats(db, real_wxid=real_wxid)
-                result = {
-                    'action': 'list_chats',
-                    'chats': chats,
-                    'self_info': self_info,
-                    'source_shards': shard_count,
-                    'wal_committed_frames': wal_frames,
-                }
-            elif action == 'sync_batch':
-                STAGE = '批量增量读取多会话'
-                items_out = []
-                for entry in batch_items:
-                    cname = str(entry.get('chat') or '').strip()
-                    cseq = int(entry.get('since_seq') or 0)
-                    try:
-                        chat_id, chat_type, display_name, rows, expected, matched = _read_chat(
-                            db, cname, logger, real_wxid=real_wxid, since_seq=cseq,
-                        )
-                        items_out.append({
-                            'ok': True, 'chat': cname, 'chat_id': chat_id, 'chat_type': chat_type,
-                            'display_name': display_name, 'rows': rows, 'source_rows': expected,
-                            'matched_shards': matched, 'since_seq': cseq,
-                        })
-                    except Exception as exc:
-                        items_out.append({'ok': False, 'chat': cname, 'error': str(exc)})
-                result = {
-                    'action': 'sync_batch',
-                    'items': items_out,
-                    'source_shards': shard_count,
-                    'wal_committed_frames': wal_frames,
-                }
-            else:
-                STAGE = '匹配目标会话并读取分片'
-                clean_target = target.strip()
-                chat_id, chat_type, display_name, rows, expected, matched = _read_chat(
-                    db, clean_target, logger, real_wxid=real_wxid, since_seq=since_seq,
-                )
-                result = {
-                    'action': 'sync_chat',
-                    'group': clean_target,
-                    'chat': clean_target,
-                    'group_id': chat_id,
-                    'chat_id': chat_id,
-                    'chat_type': chat_type,
-                    'display_name': display_name,
-                    'rows': rows,
-                    'source_rows': expected,
-                    'source_shards': shard_count,
-                    'matched_shards': matched,
-                    'since_seq': int(since_seq or 0),
-                    'wal_committed_frames': wal_frames,
-                }
-    finally:
-        try:
-            _safe_cleanup(session, base)
-        except Exception as exc:
-            raise ReadError('临时副本清理失败，请检查数据目录：' + str(session)) from exc
-    return result
+    raise ReadError('本发行版已移除微信进程内存密钥读取模块，请改用官方导出文件（CSV/JSON/TXT/HTML）或公开 Web/RSS 连接器。')
 
 
 def main():

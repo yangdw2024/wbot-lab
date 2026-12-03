@@ -17,6 +17,7 @@ from core import connect, get_chat_context
 from media_pipeline import enqueue_media_jobs
 from ops import export_diagnostic_bundle, log_event, rotate_backups, verify_and_recover_db
 from semantic_search import build_semantic_index
+from web_ingest import check_safe_remote_url, safe_urlopen
 
 
 class EventBus:
@@ -58,13 +59,15 @@ class EventBus:
 EVENT_BUS = EventBus()
 
 
-def push_briefing_to_webhook(webhook_url: str, briefing: dict, *, opener=None) -> bool:
+def push_briefing_to_webhook(webhook_url: str, briefing: dict, *, opener=None, allow_local: bool = False) -> bool:
     """Push a generated cross-source briefing to Feishu / DingTalk / WeCom / Discord / generic Webhook."""
     url = str(webhook_url or '').strip()
     if not url or not briefing:
         return False
-    parsed = urlparse(url)
-    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+    try:
+        check_safe_remote_url(url, allow_local=allow_local)
+    except ValueError as exc:
+        log_event('briefing_push_blocked', level='warn', component='automation', error=str(exc))
         return False
     summary = str(briefing.get('summary') or '').strip()
     short_text = summary[:1800]
@@ -92,7 +95,7 @@ def push_briefing_to_webhook(webhook_url: str, briefing: dict, *, opener=None) -
         headers={'Content-Type': 'application/json', 'User-Agent': 'W-BOT-Hub/1.0'},
         method='POST',
     )
-    open_fn = opener or urllib.request.urlopen
+    open_fn = opener or (lambda r, timeout=12: safe_urlopen(r, timeout=timeout, allow_local=allow_local))
     try:
         with open_fn(req, timeout=12) as resp:
             resp.read(1024)
@@ -177,7 +180,7 @@ def push_action_item_to_github(conn, item_id: int, repo: str, *, opener=None) ->
         },
         method='POST',
     )
-    open_fn = opener or urllib.request.urlopen
+    open_fn = opener or (lambda r, timeout=15: safe_urlopen(r, timeout=timeout, allow_local=False))
     try:
         with open_fn(req, timeout=15) as resp:
             created = json.loads(resp.read().decode('utf-8'))

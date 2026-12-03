@@ -17,9 +17,9 @@ from urllib.parse import urlparse
 
 from core import DATA_ROOT, connect, get_report_timezone
 from sources import load_alert_rules, load_sources, update_source_status
-from web_ingest import fetch_and_ingest_web_source
+from web_ingest import check_safe_remote_url, fetch_and_ingest_web_source, safe_urlopen
 from wechat_snapshot import wechat_db_fingerprint
-from wechat_source import sync_batch_chats, sync_target_chat
+from wechat_source import allow_any_chat, sync_batch_chats, sync_target_chat
 from zoneinfo import ZoneInfo
 
 
@@ -193,20 +193,21 @@ def _build_webhook_payload(url: str, alerts: list[dict]) -> dict:
     return payload
 
 
-def dispatch_webhook(webhook_url: str, alerts: list[dict], *, opener=None) -> bool:
+def dispatch_webhook(webhook_url: str, alerts: list[dict], *, opener=None, allow_local: bool = False) -> bool:
     """Opt-in outbound JSON notification for triggered alerts."""
     url = str(webhook_url or '').strip()
     if not url or not alerts:
         return False
-    parsed = urlparse(url)
-    if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+    try:
+        check_safe_remote_url(url, allow_local=allow_local)
+    except ValueError:
         return False
     payload = _build_webhook_payload(url, alerts)
     req = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
         headers={'Content-Type': 'application/json', 'User-Agent': 'W-BOT-Hub/0.5'}, method='POST',
     )
-    open_fn = opener or urllib.request.urlopen
+    open_fn = opener or (lambda r, timeout=10: safe_urlopen(r, timeout=timeout, allow_local=allow_local))
     try:
         with open_fn(req, timeout=10) as resp:
             resp.read(1024)
@@ -215,7 +216,7 @@ def dispatch_webhook(webhook_url: str, alerts: list[dict], *, opener=None) -> bo
         return False
 
 
-def test_webhook(webhook_url: str, *, opener=None) -> bool:
+def test_webhook(webhook_url: str, *, opener=None, allow_local: bool = False) -> bool:
     """Send a synthetic test alert to verify a configured webhook endpoint."""
     sample = [{
         'rule_name': 'Webhook 连通性测试',
@@ -225,7 +226,7 @@ def test_webhook(webhook_url: str, *, opener=None) -> bool:
         'ts': datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S'),
         'snippet': '这是一条由 W-BOT Hub 发出的测试通知，说明 Webhook 推送通路正常。',
     }]
-    return dispatch_webhook(webhook_url, sample, opener=opener)
+    return dispatch_webhook(webhook_url, sample, opener=opener, allow_local=allow_local)
 
 
 class IntelligenceMonitor:
@@ -235,7 +236,7 @@ class IntelligenceMonitor:
         self.config_path = Path(config_path) if config_path else monitor_config_path()
         self.connect_fn = connect_fn or connect
         self._use_default_wechat_sync = sync_wechat_fn is None
-        self.sync_wechat_fn = sync_wechat_fn or (lambda chat: sync_target_chat(chat, allow_any=True))
+        self.sync_wechat_fn = sync_wechat_fn or (lambda chat: sync_target_chat(chat, allow_any=allow_any_chat()))
         self.fetch_web_fn = fetch_web_fn or fetch_and_ingest_web_source
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
@@ -477,7 +478,7 @@ class IntelligenceMonitor:
                             prev_max_id = db_pre.execute('SELECT COALESCE(MAX(id),0) FROM messages').fetchone()[0]
                         finally:
                             db_pre.close()
-                        batch_res = sync_batch_chats([s['target'] for s in due_wechat], allow_any=True)
+                        batch_res = sync_batch_chats([s['target'] for s in due_wechat], allow_any=allow_any_chat())
                         if wechat_dir:
                             try:
                                 self._last_wx_fingerprint = wechat_db_fingerprint(wechat_dir)

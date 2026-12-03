@@ -905,6 +905,8 @@ class Handler(BaseHTTPRequestHandler):
                     'message': f'已开启对「{chat}」的持续监听（每 {interval} 秒自动巡检并桌面提醒，正在同步最新消息）',
                 })
             if self.path == '/api/wechat/chats':
+                if not allow_any_chat():
+                    return self.respond({'error': '未开启 --allow-all-chats，禁止枚举全部本机微信会话'}, 403)
                 return self.respond(list_wechat_chats())
             if self.path == '/api/wechat/sync-batch':
                 chats = obj.get('chats') or []
@@ -1144,6 +1146,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('数据必须是文本，最大 15 MB')
             db = connect()
             return self.respond(import_data(db, filename, data))
+        except PermissionError as exc:
+            return self.respond({'error': str(exc)}, 403)
         except Exception as exc:
             return self.respond({'error': str(exc)}, 400)
         finally:

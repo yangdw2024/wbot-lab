@@ -24,9 +24,6 @@ DATA_FILES = [
     ('sample.csv', '.'),
     ('DISCLOSURE', '.'),
     ('LICENSE', '.'),
-    ('vendor/wechat_db_source/db.py', 'vendor/wechat_db_source'),
-    ('vendor/wechat_db_source/LICENSE', 'vendor/wechat_db_source'),
-    ('vendor/wechat_db_source/SOURCE.md', 'vendor/wechat_db_source'),
 ]
 
 HIDDEN_IMPORTS = [
