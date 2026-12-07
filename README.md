@@ -1,5 +1,7 @@
 # W-BOT Lab
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24932752.svg)](https://doi.org/10.5281/zenodo.24932752)
+
 [简体中文](README.md) | [English](README_en.md)
 
 **Windows 本地优先的微信群聊与私聊/个人备忘分析台、日历周期报告与 MCP 工具集。**
