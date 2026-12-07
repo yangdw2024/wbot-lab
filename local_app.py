@@ -22,7 +22,7 @@ from adapters import import_via_adapter
 from auto_reports import AutoReports
 from briefing import generate_briefing, list_briefings
 from core import (
-    DATA_ROOT, app_resource_root, backup_database, connect, create_manual_action_item, daily_report,
+    APP_VERSION, DATA_ROOT, app_resource_root, backup_database, connect, create_manual_action_item, daily_report,
     export_messages, extract_action_items, get_chat_context, get_report_timezone,
     groups, import_data, list_alerts, list_conflicts, load_topics,
     manage_action_items, mark_alerts_read, member_profile, resolve_conflict,
@@ -591,7 +591,7 @@ class Handler(BaseHTTPRequestHandler):
             chats = get_authorized_chats()
             gui = load_gui_settings()
             return self.respond({
-                'version': '1.0.0',
+                'version': APP_VERSION,
                 'token': SESSION_TOKEN,
                 'group': TARGET_GROUP or (chats[0] if chats else ''),
                 'chats': chats,
@@ -879,17 +879,11 @@ class Handler(BaseHTTPRequestHandler):
                 cur_chats = get_authorized_chats()
                 if chat not in cur_chats:
                     cur_chats.append(chat)
-                save_gui_settings({'allow_any_chat': True, 'authorized_chats': cur_chats})
-                # Add to monitor sources if not already registered
-                existing = load_sources()
-                found_src = next((s for s in existing if s.get('kind') == 'wechat' and s.get('target') == chat), None)
+                save_gui_settings({'authorized_chats': cur_chats})
+                # Add or enable in persisted monitor sources directly (avoids ephemeral random-id lookup miss)
                 interval = int(obj.get('interval_sec', 180) or 180)
-                if found_src:
-                    update_source_status(found_src['id'], enabled=True)
-                    src_id = found_src['id']
-                else:
-                    added = add_source(kind='wechat', name=chat, target=chat, interval_sec=interval, enabled=True)
-                    src_id = added['id']
+                added = add_source(kind='wechat', name=chat, target=chat, interval_sec=interval, enabled=True)
+                src_id = added['id']
                 MONITOR.configure(enabled=True, desktop_notify=bool(obj.get('desktop_notify', True)))
                 # Run immediate sync through MONITOR itself in a background thread to avoid competing with MONITOR's lock
                 threading.Thread(
@@ -1173,7 +1167,7 @@ def main():
     except OSError as exc:
         print('所选端口可能被占用：', exc, flush=True)
         sys.exit(1)
-    print(f'\nW-BOT Hub v1.0.0 已启动：http://127.0.0.1:{port}', flush=True)
+    print(f'\nW-BOT Hub v{APP_VERSION} 已启动：http://127.0.0.1:{port}', flush=True)
     print(f'数据目录：{DATA_ROOT}', flush=True)
     print(f'当前报告时区：{get_report_timezone()}', flush=True)
     print('正在自动打开桌面应用窗口；按 Ctrl+C 退出。\n', flush=True)

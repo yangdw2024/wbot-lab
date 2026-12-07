@@ -75,6 +75,8 @@ _CGNAT_V4 = ipaddress.ip_network('100.64.0.0/10')
 
 
 def _is_blocked_ip(ip_obj) -> bool:
+    if getattr(ip_obj, 'ipv4_mapped', None) is not None:
+        ip_obj = ip_obj.ipv4_mapped
     if ip_obj.version == 4 and ip_obj in _CGNAT_V4:
         return True
     return bool(

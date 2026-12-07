@@ -1,6 +1,6 @@
 {
   "name": "@yangdw2024/wbot-lab",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "W-BOT Hub: Open-Core local-first multi-source intelligence workbench with hybrid semantic search, briefings, kanban, task queue, MCP server, and native DSH skill bundle.",
   "license": "MIT",
   "author": "yangdw2024",
@@ -58,8 +58,13 @@
     "DISCLOSURE",
     "CHANGELOG.md",
     "README.md",
-    "README_en.md"
+    "README_en.md",
+    "requirements-wechat.txt"
   ],
+  "scripts": {
+    "test": "node tests/ui_smoke.js && node tests/cli_smoke.js",
+    "verify:release-sync": "node scripts/verify_release_sync.mjs"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",

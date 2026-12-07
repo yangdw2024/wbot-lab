@@ -19,9 +19,11 @@ jobs:
           node-version: '20'
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt
-      - name: Run synthetic regression suite
+      - name: Run release sync and synthetic regression suite
         shell: pwsh
         run: |
+          node scripts/verify_release_sync.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:WBOT_DATA_DIR = Join-Path $env:RUNNER_TEMP 'wbot-data'
           $env:WBOT_TEST_ROOT = Join-Path $env:RUNNER_TEMP 'wbot-tests'
           python -B tests.py

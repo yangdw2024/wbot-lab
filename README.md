@@ -52,41 +52,43 @@ W-BOT Lab 允许你在本机安全、只读地导入已登录桌面端微信（4
 
 ### 1. 安装（或源码运行）
 
+核心工作台、官方导出解析（CSV/JSON/TXT/HTML、Telegram/Discord/Slack/GitHub/Markdown）、HTML 榜单、FTS5 混合检索与 26 工具 stdio MCP 服务仅依赖 **Node.js 18+** 与 **Python 3.10+ 标准库**：
+
 ```powershell
 # 方式 A：通过 npm 安装
-npm install --prefix E:\wbot-tools --cache E:\wbot-npm-cache @yangdw2024/wbot-lab
+npm install -g @yangdw2024/wbot-lab
 
-# 准备独立 Python 虚拟环境并安装微信读取依赖
-E:\Python\python.exe -m venv E:\wbot-venv
-E:\wbot-venv\Scripts\python.exe -m pip install -r E:\wbot-tools\node_modules\@yangdw2024\wbot-lab\requirements-wechat.txt
+# 方式 B：或安装到指定目录
+npm install --prefix E:\wbot-tools @yangdw2024/wbot-lab
+
+# 如仅扩展可选插件/加密或独立打包依赖，可按需创建独立虚拟环境：
+python -m venv E:\wbot-venv
+E:\wbot-venv\Scripts\python.exe -m pip install -r requirements-wechat.txt
 ```
 
-### 2. 先用脱敏示例数据体验看板（无需真实微信）
+### 2. 先用脱敏示例数据体验看板
 
 ```powershell
 # 生成脱敏合成群聊 + 个人 Bug 备忘演示数据到 E:\wbot-demo-data
-E:\wbot-venv\Scripts\python.exe scripts\generate_mock_data.py --data-dir E:\wbot-demo-data
+python scripts\generate_mock_data.py --data-dir E:\wbot-demo-data
 
 # 启动本地看板
-node bin\wbot.js --python E:\wbot-venv\Scripts\python.exe --data-dir E:\wbot-demo-data --timezone Asia/Shanghai --browser
+node bin\wbot.js --data-dir E:\wbot-demo-data --timezone Asia/Shanghai --browser
 ```
 
-### 3. 连接本机已登录微信（支持群聊与私聊/本人备忘）
+### 3. 导入官方导出文件或订阅公开 Web / RSS 源
 
-确保电脑微信已登录，然后显式授权需要读取的会话（可重复传入多个 `--chat`，或使用 `--allow-all-chats` 允许在看板中发现并同步任意本地会话）：
+支持直接导入标准 `CSV / JSON / TXT / HTML`、`Telegram Desktop JSON`、`Discord`、`Slack`、`GitHub Issues/PR` 与 `Markdown/Obsidian` 导出，并在 `http://127.0.0.1:8765` 中配置定时 RSS/Atom 监控与持久化任务队列：
 
 ```powershell
-node bin\wbot.js `
-  --python E:\wbot-venv\Scripts\python.exe `
-  --data-dir E:\wbot-data `
-  --wechat-dir D:\WeChatData\xwechat_files `
-  --chat "你的群聊名称" `
-  --chat "你的个人备忘窗口" `
-  --timezone Asia/Shanghai `
-  --browser
+# 启动本地工作台（指定独立数据目录）
+node bin\wbot.js --data-dir E:\wbot-data --timezone Asia/Shanghai --browser
+
+# 也可直接导出脱敏离线 HTML 看板
+node bin\wbot.js boards --data-dir E:\wbot-data --timezone Asia/Shanghai --anonymize
 ```
 
-打开 `http://127.0.0.1:8765`，在「同步与周期报告」页点击 **同步本机历史**，或在传入 `--allow-all-chats` 后点击 **发现本机微信会话** 一键选择目标对话。
+打开 `http://127.0.0.1:8765`，在「导入与适配器」页面上传或粘贴官方导出记录，或在「实时监控与告警」中添加公开 RSS / Atom / GitHub Releases / 网页信息源。
 
 ---
 
@@ -111,12 +113,10 @@ node bin\wbot.js `
 }
 ```
 
-> 如需允许 AI 客户端直接触发本机微信会话发现与同步，可额外在 `args` 中加入 `"--wechat-dir"`, `"D:\\WeChatData\\xwechat_files"`, `"--allow-all-chats"`, `"--enable-live-sync"`（请先评估你的模型隐私边界）。
-
 ---
 
-## 许可协议与致谢
+## 许可协议与安全声明
 
 - 本仓库原创代码采用 [MIT License](LICENSE)。
-- 内置的第三方数据库读取模块 `vendor/wechat_db_source/db.py` 遵循其原始的 [Apache-2.0 License](vendor/wechat_db_source/LICENSE)，来源说明见 [SOURCE.md](vendor/wechat_db_source/SOURCE.md)。
+- 本发行包未捆绑进程内存密钥提取或专有数据库解密模块；可选的本地扩展依赖声明见 [`requirements-wechat.txt`](requirements-wechat.txt)。
 - 使用前请阅读安全与合规声明：[DISCLOSURE](DISCLOSURE)。

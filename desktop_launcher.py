@@ -102,10 +102,13 @@ def _show_fatal_error(exc: BaseException) -> None:
             pass
 
 
+APP_VERSION = '1.1.1'
+
+
 def _run(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog='W-BOT-Hub',
-        description='W-BOT Hub v1.0.0 — Local-first Windows intelligence workbench (standalone launcher).',
+        description=f'W-BOT Hub v{APP_VERSION} — Local-first Windows intelligence workbench (standalone launcher).',
     )
     parser.add_argument('--mode', choices=['web', 'tray', 'mcp', 'doctor', 'diagnostics', 'worker'], default='web')
     parser.add_argument('--data-dir', default='')

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1
+
+- **Skill, Documentation & Packaging Alignment**: Rewrote `skill/wbot-chat-intel/SKILL.md`, `one_click_wbot.ps1`, `dsh-plugin.mjs`, `DISCLOSURE`, `README.md`, and `README_en.md` around official export connectors (`CSV/JSON/TXT/HTML`, Telegram/Discord/Slack/GitHub/Markdown) and Web/RSS feeds, removing references to the unbundled WeChat memory reader; included `requirements-wechat.txt` in npm `files`.
+- **Least-Privilege & SSRF Hardening**: Stopped `/api/wechat/quick-watch` from enabling `allow_any_chat` globally (`authorized_chats` list only), unwrapped IPv4-mapped IPv6 addresses before CGNAT/private IP filtering in `web_ingest._is_blocked_ip()`, and synced `APP_VERSION` (`1.1.1`) across `core.py`, `local_app.py`, `mcp_server.py`, and `desktop_launcher.py`.
+- **Automated Release Pipeline**: Added `scripts/verify_release_sync.mjs` and automated npm publish + version sync verification in `.github/workflows/windows.yml` and `.github/workflows/release.yml`.
+
+## 1.1.0
+
+- **Security & Packaging Hardening**: Removed third-party WeChat database key extraction routines from the distributed source tree, added fail-closed SSRF protection (loopback/CGNAT/link-local, DNS `gaierror`, redirect validation), and added `dsh-plugin.mjs` Cordis 4.x native skill registration.
+
 ## 1.0.0
 
 - **Open-Core Pluggable Architecture (`plugins.py`)**: Cleanly separate 7 official fully-compliant core connectors (standard files, multi-platform official export adapters, Web/RSS/Atom feeds, multi-platform Webhooks, GitHub Issues export, MCP server, hybrid semantic engine) from the opt-in local WeChat community connector (`wechat_local_community`), plus optional user plugins under `DATA_ROOT/plugins/*.py`.

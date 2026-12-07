@@ -6,7 +6,7 @@ import sys
 from ai_summary import ask_hub, generate_member_portrait
 from briefing import generate_briefing
 from core import (
-    connect, daily_report, extract_action_items, get_chat_context,
+    APP_VERSION, connect, daily_report, extract_action_items, get_chat_context,
     groups, list_alerts, manage_action_items, mark_alerts_read,
     member_profile, search, stats, update_action_item,
 )
@@ -515,7 +515,7 @@ def handle(req):
         return {
             'protocolVersion': '2024-11-05',
             'capabilities': {'tools': {'listChanged': False}},
-            'serverInfo': {'name': 'wbot-hub-mcp', 'version': '1.0.0'},
+            'serverInfo': {'name': 'wbot-hub-mcp', 'version': APP_VERSION},
         }
     if method == 'ping':
         return {}

@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('demo', 'discover', 'sync', 'boards', 'web', 'mcp')]
+    [ValidateSet('demo', 'import', 'boards', 'web', 'mcp', 'doctor', 'diagnostics')]
     [string]$Mode,
 
     [Parameter(Mandatory = $true)]
@@ -9,12 +9,14 @@ param(
     [string]$RepoDir = '',
     [string]$PythonExe = '',
     [string]$NodeExe = '',
-    [string]$WechatDir = '',
+    [string]$InputFile = '',
+    [ValidateSet('auto', 'telegram', 'discord', 'slack', 'github', 'markdown')]
+    [string]$Adapter = 'auto',
+    [string]$Group = '',
     [string]$Chat = '',
     [string]$Timezone = 'Asia/Shanghai',
     [string]$Out = '',
     [int]$Port = 8765,
-    [switch]$AllowAllChats,
     [switch]$Anonymize,
     [switch]$Browser
 )
@@ -44,16 +46,16 @@ function Resolve-Python {
     $candidates = @()
     if ($Explicit) { $candidates += $Explicit }
     if ($env:WBOT_PYTHON) { $candidates += $env:WBOT_PYTHON }
-    $cmd = Get-Command python -ErrorAction SilentlyContinue
-    if ($cmd) { $candidates += $cmd.Source }
+    foreach ($name in @('python', 'python3')) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd) { $candidates += $cmd.Source }
+    }
     foreach ($c in $candidates) {
         if (-not $c -or -not (Test-Path $c)) { continue }
-        & $c -c "import cryptography, zstandard, zoneinfo" 2>$null
+        & $c -c "import sys, sqlite3, zoneinfo; assert sys.version_info >= (3, 10)" 2>$null
         if ($LASTEXITCODE -eq 0) { return $c }
     }
-    if ($Explicit -and (Test-Path $Explicit)) { return $Explicit }
-    if ($cmd) { return $cmd.Source }
-    throw 'Python 3.10+ not found. Pass -PythonExe <path-to-python.exe>.'
+    throw 'Python 3.10+ with sqlite3 and zoneinfo not found. Pass -PythonExe <path-to-python>.'
 }
 
 function Resolve-Node {
@@ -61,29 +63,7 @@ function Resolve-Node {
     if ($Explicit -and (Test-Path $Explicit)) { return $Explicit }
     $cmd = Get-Command node -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    foreach ($p in @('C:\Program Files\nodejs\node.exe', 'D:\nodejs\node.exe', 'E:\nodejs\node.exe')) {
-        if (Test-Path $p) { return $p }
-    }
-    throw 'Node.js 18+ not found. Pass -NodeExe <path-to-node.exe>.'
-}
-
-function Resolve-WechatDir {
-    param([string]$Explicit)
-    if ($Explicit -and (Test-Path $Explicit)) { return (Resolve-Path $Explicit).Path }
-    if ($env:WBOT_WECHAT_DIR -and (Test-Path $env:WBOT_WECHAT_DIR)) { return $env:WBOT_WECHAT_DIR }
-    $iniDir = Join-Path $env:APPDATA 'Tencent\xwechat\config'
-    if (Test-Path $iniDir) {
-        $iniFiles = Get-ChildItem -Path $iniDir -Filter '*.ini' -ErrorAction SilentlyContinue
-        foreach ($f in $iniFiles) {
-            $txt = Get-Content $f.FullName -Raw -ErrorAction SilentlyContinue
-            if ($txt -match '([A-Za-z]:\\[^\r\n]+?xwechat_files)') {
-                if (Test-Path $matches[1]) { return $matches[1] }
-            }
-        }
-    }
-    $defaultDoc = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'xwechat_files'
-    if (Test-Path $defaultDoc) { return $defaultDoc }
-    return ''
+    throw 'Node.js 18+ not found in PATH. Pass -NodeExe <path-to-node>.'
 }
 
 $repo = Resolve-RepoDir -Explicit $RepoDir
@@ -102,34 +82,37 @@ switch ($Mode) {
         if ($Browser) { $cliArgs += '--browser' }
         & $node @cliArgs
     }
-    'discover' {
-        $wdir = Resolve-WechatDir -Explicit $WechatDir
-        if (-not $wdir) { throw 'WeChat xwechat_files directory not found. Pass -WechatDir.' }
-        $env:WBOT_WECHAT_DIR = $wdir
+    'import' {
+        if (-not $InputFile -or -not (Test-Path $InputFile)) {
+            throw '-InputFile pointing to an existing export file is required in import mode.'
+        }
+        $absInput = (Resolve-Path $InputFile).Path
+        $env:WBOT_IMPORT_FILE = $absInput
+        $env:WBOT_IMPORT_ADAPTER = $Adapter
+        $env:WBOT_IMPORT_GROUP = if ($Group) { $Group } elseif ($Chat) { $Chat } else { '' }
         $code = @"
-import sys, json
+import json, os, sys
+from pathlib import Path
 sys.path.insert(0, r'$repo')
-from wechat_source import list_wechat_chats
-res = list_wechat_chats()
-print(json.dumps(res, ensure_ascii=False, indent=2))
+from adapters import import_via_adapter
+from core import connect, import_data
+
+path = Path(os.environ['WBOT_IMPORT_FILE'])
+raw = path.read_text(encoding='utf-8-sig')
+adapter = os.environ['WBOT_IMPORT_ADAPTER']
+group_name = os.environ['WBOT_IMPORT_GROUP']
+conn = connect()
+try:
+    if adapter == 'auto':
+        res = import_data(conn, path.name, raw, group_override=group_name)
+    else:
+        res = import_via_adapter(conn, adapter, raw, group_name=group_name)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+finally:
+    conn.close()
 "@
         $code | & $py -B -
-    }
-    'sync' {
-        if (-not $Chat) { throw '-Chat is required in sync mode.' }
-        $wdir = Resolve-WechatDir -Explicit $WechatDir
-        if (-not $wdir) { throw 'WeChat xwechat_files directory not found. Pass -WechatDir.' }
-        $env:WBOT_WECHAT_DIR = $wdir
-        $env:WBOT_GROUP = $Chat
-        if ($AllowAllChats) { $env:WBOT_ALLOW_ANY_CHAT = '1' }
-        $code = @"
-import sys, json, os
-sys.path.insert(0, r'$repo')
-from wechat_source import sync_target_chat
-res = sync_target_chat(os.environ['WBOT_GROUP'])
-print(json.dumps(res, ensure_ascii=False, indent=2))
-"@
-        $code | & $py -B -
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     'boards' {
         $cliArgs = @((Join-Path $repo 'bin\wbot.js'), 'boards', '--python', $py, '--data-dir', $absData, '--timezone', $Timezone)
@@ -140,18 +123,18 @@ print(json.dumps(res, ensure_ascii=False, indent=2))
     }
     'web' {
         $cliArgs = @((Join-Path $repo 'bin\wbot.js'), '--python', $py, '--data-dir', $absData, '--timezone', $Timezone, '--port', "$Port")
-        $wdir = Resolve-WechatDir -Explicit $WechatDir
-        if ($wdir) { $cliArgs += @('--wechat-dir', $wdir) }
         if ($Chat) { $cliArgs += @('--chat', $Chat) }
-        if ($AllowAllChats) { $cliArgs += '--allow-all-chats' }
         if ($Browser) { $cliArgs += '--browser' }
         & $node @cliArgs
     }
     'mcp' {
         $cliArgs = @((Join-Path $repo 'bin\wbot.js'), 'mcp', '--python', $py, '--data-dir', $absData, '--timezone', $Timezone)
-        $wdir = Resolve-WechatDir -Explicit $WechatDir
-        if ($wdir) { $cliArgs += @('--wechat-dir', $wdir) }
-        if ($AllowAllChats) { $cliArgs += '--allow-all-chats' }
         & $node @cliArgs
+    }
+    'doctor' {
+        & $node (Join-Path $repo 'bin\wbot.js') doctor --python $py --data-dir $absData --timezone $Timezone
+    }
+    'diagnostics' {
+        & $node (Join-Path $repo 'bin\wbot.js') diagnostics --python $py --data-dir $absData --timezone $Timezone
     }
 }

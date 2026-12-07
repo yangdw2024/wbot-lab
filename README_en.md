@@ -49,41 +49,43 @@
 
 ### 1. Install (or run from source)
 
-```powershell
-# Option A: Install via npm
-npm install --prefix E:\wbot-tools --cache E:\wbot-npm-cache @yangdw2024/wbot-lab
+The core workbench, official export parsers (`CSV/JSON/TXT/HTML`, Telegram, Discord, Slack, GitHub, Markdown), HTML visual boards, FTS5 hybrid search, and 26-tool stdio MCP server require only **Node.js 18+** and **Python 3.10+ stdlib**:
 
-# Prepare a dedicated Python venv and install WeChat reading dependencies
-E:\Python\python.exe -m venv E:\wbot-venv
-E:\wbot-venv\Scripts\python.exe -m pip install -r E:\wbot-tools\node_modules\@yangdw2024\wbot-lab\requirements-wechat.txt
+```powershell
+# Option A: Install globally via npm
+npm install -g @yangdw2024/wbot-lab
+
+# Option B: Or install to a custom prefix
+npm install --prefix E:\wbot-tools @yangdw2024/wbot-lab
+
+# Optional: install extra connector dependencies if building custom plugins
+python -m venv E:\wbot-venv
+E:\wbot-venv\Scripts\python.exe -m pip install -r requirements-wechat.txt
 ```
 
-### 2. Try the dashboard with sanitized demo data first (no real WeChat needed)
+### 2. Try the dashboard with sanitized demo data first
 
 ```powershell
 # Generate sanitized synthetic group chat + personal Bug memo demo data
-E:\wbot-venv\Scripts\python.exe scripts\generate_mock_data.py --data-dir E:\wbot-demo-data
+python scripts\generate_mock_data.py --data-dir E:\wbot-demo-data
 
 # Start the local dashboard
-node bin\wbot.js --python E:\wbot-venv\Scripts\python.exe --data-dir E:\wbot-demo-data --timezone Asia/Shanghai --browser
+node bin\wbot.js --data-dir E:\wbot-demo-data --timezone Asia/Shanghai --browser
 ```
 
-### 3. Connect to locally logged-in WeChat (groups, private chats & self-memos)
+### 3. Import official exports or subscribe to public Web / RSS feeds
 
-Make sure desktop WeChat is logged in, then explicitly authorize the chats to read (pass multiple `--chat` flags, or use `--allow-all-chats` to discover and sync any local chat from the dashboard):
+Import standard `CSV / JSON / TXT / HTML`, `Telegram Desktop JSON`, `Discord`, `Slack`, `GitHub Issues/PR`, and `Markdown/Obsidian` archives, or monitor public `RSS / Atom / GitHub Releases` feeds from `http://127.0.0.1:8765`:
 
 ```powershell
-node bin\wbot.js `
-  --python E:\wbot-venv\Scripts\python.exe `
-  --data-dir E:\wbot-data `
-  --wechat-dir D:\WeChatData\xwechat_files `
-  --chat "Your Group Name" `
-  --chat "Your Self-Memo Window" `
-  --timezone Asia/Shanghai `
-  --browser
+# Launch local workbench with an isolated data directory
+node bin\wbot.js --data-dir E:\wbot-data --timezone Asia/Shanghai --browser
+
+# Or export anonymized standalone HTML visual boards
+node bin\wbot.js boards --data-dir E:\wbot-data --timezone Asia/Shanghai --anonymize
 ```
 
-Open `http://127.0.0.1:8765`, go to "Sync & Period Reports" and click **Sync Local History**, or with `--allow-all-chats` click **Discover Local WeChat Chats** to pick target conversations.
+Open `http://127.0.0.1:8765` to import archives under "Import & Adapters" or subscribe to public feeds under "Live Monitor & Alerts".
 
 ---
 
@@ -108,12 +110,10 @@ Add the following config to Claude Desktop / Cursor / Codex / DSH MCP settings (
 }
 ```
 
-> To allow an AI client to trigger local WeChat chat discovery and sync, also add `"--wechat-dir"`, `"D:\\WeChatData\\xwechat_files"`, `"--allow-all-chats"`, `"--enable-live-sync"` to `args` (please assess your model privacy boundary first).
-
 ---
 
-## Licensing & Acknowledgments
+## Licensing & Disclosure
 
 - Project code: [MIT License](LICENSE).
-- Bundled upstream database reader (`vendor/wechat_db_source/db.py`): [Apache-2.0](vendor/wechat_db_source/LICENSE); provenance: [SOURCE.md](vendor/wechat_db_source/SOURCE.md).
-- Please read the security and compliance statement before use: [DISCLOSURE](DISCLOSURE).
+- No process-memory key extraction or proprietary database decryption module is bundled in this release; optional packaging extras are listed in [`requirements-wechat.txt`](requirements-wechat.txt).
+- Please read the capability and compliance disclosure before use: [DISCLOSURE](DISCLOSURE).

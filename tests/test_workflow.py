@@ -861,6 +861,42 @@ class UpgradeFeatureTests(unittest.TestCase):
         with self.assertRaises(urllib.error.URLError):
             handler.redirect_request(orig_req, None, 302, 'Found', {}, 'http://127.0.0.1:8080/internal')
 
+        # 4. IPv4-mapped IPv6 addresses (e.g. ::ffff:100.64.0.1 CGNAT) must be blocked by SSRF guard
+        with self.assertRaises(ValueError):
+            web_ingest.check_safe_remote_url('https://[::ffff:100.64.0.1]/feed.xml')
+        with self.assertRaises(ValueError):
+            web_ingest.check_safe_remote_url('https://[::ffff:127.0.0.1]/feed.xml')
+
+        # 5. /api/wechat/quick-watch must NOT enable allow_any_chat globally, and /api/session reports 1.1.1
+        with tempfile.TemporaryDirectory(dir=TEST_TMP) as wtmp:
+            with mock.patch.dict(os.environ, {'WBOT_ALLOW_ANY_CHAT': '', 'WBOT_CHATS': '', 'WBOT_GROUP': '', 'WBOT_WECHAT_DIR': wtmp}):
+                with mock.patch.object(local_app.MONITOR, 'poll_once', return_value=None):
+                    srv = local_app.ThreadingHTTPServer(('127.0.0.1', 0), local_app.Handler)
+                    port = srv.server_address[1]
+                    t = threading.Thread(target=srv.serve_forever, daemon=True)
+                    t.start()
+                    try:
+                        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                        conn.request('GET', '/api/session')
+                        sess = json.loads(conn.getresponse().read().decode('utf-8'))
+                        self.assertEqual(sess['version'], core.APP_VERSION)
+                        tok = sess['token']
+                        body = json.dumps({'chat': '指定监听群'}, ensure_ascii=False).encode('utf-8')
+                        conn.request('POST', '/api/wechat/quick-watch', body=body, headers={
+                            'Content-Type': 'application/json; charset=utf-8',
+                            'X-WBOT-Token': tok,
+                        })
+                        resp = conn.getresponse()
+                        data = json.loads(resp.read().decode('utf-8'))
+                        self.assertEqual(resp.status, 200)
+                        self.assertTrue(data['ok'])
+                        self.assertFalse(local_app.load_gui_settings()['allow_any_chat'])
+                        self.assertIn('指定监听群', local_app.get_authorized_chats())
+                        conn.close()
+                    finally:
+                        srv.shutdown()
+                        srv.server_close()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

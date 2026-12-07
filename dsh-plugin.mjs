@@ -10,7 +10,7 @@ const RESOURCE_BASE = {
   path: fileURLToPath(SKILL_DIR_URL),
 }
 
-const FALLBACK_DESCRIPTION = 'Local-first chat intelligence, multi-dimensional leaderboard boards, Bug/TODO extraction, and stdio MCP workflow powered by W-BOT Hub (supports WeChat 4.x read-only snapshots on Windows plus CSV/JSON/TXT/Telegram/Discord/Slack/GitHub/Markdown exports).'
+const FALLBACK_DESCRIPTION = 'Local-first chat intelligence, multi-dimensional leaderboard boards, Bug/TODO extraction, and stdio MCP workflow powered by W-BOT Hub (supports CSV/JSON/TXT/HTML, Telegram/Discord/Slack/GitHub/Markdown official exports, and Web/RSS feeds).'
 
 function parseSkillMarkdown(raw) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n*/.exec(raw)
