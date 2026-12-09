@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+
+- Added native **QQ** (`TXT`/`JSON`) and **Douyin** (`JSON`/`CSV`) adapters plus `auto` format detection in `adapters.py`, Web UI, and Open-Core connectors.
+- Added 3 unified social MCP tools (`list_social_platforms`, `import_social_chat`, `get_social_platform_breakdown`) for cross-IM intelligence across WeChat, QQ, Douyin, Telegram, Discord, and Slack.
+
 ## 1.1.2
 
 - **Privacy Boundary & Docs Alignment**: Removed silent host `xwechat_files` auto-detection and automatic `WBOT_ALLOW_ANY_CHAT=1` escalation in `local_app.apply_gui_settings_on_boot()`; aligned `README.md` opening description with the `v1.1.0+` privacy boundary statement.

@@ -24,7 +24,7 @@ def app_resource_root() -> Path:
 
 
 ROOT = app_resource_root()
-APP_VERSION = '1.1.2'
+APP_VERSION = '1.2.0'
 _data_root = os.environ.get('WBOT_DATA_DIR', '').strip()
 if not _data_root or not Path(_data_root).is_absolute():
     raise RuntimeError('请通过 --data-dir 或 WBOT_DATA_DIR 指定绝对路径作为数据目录')

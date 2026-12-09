@@ -3,6 +3,7 @@ import json
 import os
 import sys
 
+from adapters import SUPPORTED_SOCIAL_PLATFORMS, import_via_adapter
 from ai_summary import ask_hub, generate_member_portrait
 from briefing import generate_briefing
 from core import (
@@ -359,6 +360,12 @@ def _live_sync_enabled() -> bool:
     )
 
 
+BASE_TOOLS.extend([
+    {'name': 'list_social_platforms', 'description': '列出 W-BOT Hub 支持的全部社交与 IM 平台适配器（微信、QQ、抖音、Telegram、Discord、Slack 等）', 'inputSchema': {'type': 'object', 'properties': {}}},
+    {'name': 'import_social_chat', 'description': '通过统一社交适配器导入 QQ / 抖音 / Telegram / Discord / Slack / Markdown 导出文本', 'inputSchema': {'type': 'object', 'properties': {'format': {'type': 'string', 'enum': ['auto', 'qq', 'douyin', 'telegram', 'discord', 'slack', 'github', 'markdown']}, 'text': {'type': 'string', 'description': '导出文件原始文本（TXT/JSON/CSV/MD）'}, 'group_name': {'type': 'string', 'description': '可选：会话名称'}}, 'required': ['text']}},
+    {'name': 'get_social_platform_breakdown', 'description': '按社交平台（微信、QQ、抖音、Telegram、Discord、Slack 等）汇总本地会话数与消息量', 'inputSchema': {'type': 'object', 'properties': {}}},
+])
+
 def active_tools():
     return BASE_TOOLS + (LIVE_SYNC_TOOLS if _live_sync_enabled() else [])
 
@@ -492,6 +499,20 @@ def run_tool(name, args):
             return build_semantic_index(
                 db, group=args.get('group', ''), limit=min(int(args.get('limit', 50000)), 100000),
             )
+        if name == 'list_social_platforms':
+            return {'platforms': SUPPORTED_SOCIAL_PLATFORMS}
+        if name == 'import_social_chat':
+            return import_via_adapter(db, args.get('format', 'auto'), args.get('text', ''), group_name=args.get('group_name', ''))
+        if name == 'get_social_platform_breakdown':
+            rows = db.execute('SELECT chat_id, COUNT(*) AS cnt FROM messages GROUP BY chat_id').fetchall()
+            buckets = {}
+            for cid, cnt in rows:
+                c = str(cid or '').lower()
+                pl = 'qq' if c.startswith('qq:') else ('douyin' if c.startswith('dy:') else ('telegram' if c.startswith('tg_') else ('discord' if c.startswith('dc_') else ('slack' if c.startswith('slack_') else ('github' if c.startswith('gh_') else ('markdown' if c.startswith('md:') else 'wechat'))))))
+                b = buckets.setdefault(pl, {'platform': pl, 'chats': 0, 'messages': 0})
+                b['chats'] += 1
+                b['messages'] += int(cnt)
+            return {'platforms': sorted(buckets.values(), key=lambda x: -x['messages'])}
         if name == 'list_connectors':
             return list_connectors()
         if name == 'export_action_item_github':

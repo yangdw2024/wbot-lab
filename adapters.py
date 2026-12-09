@@ -345,10 +345,137 @@ def convert_markdown_notes(raw_text: str, *, group_name: str = 'Markdown Notes')
     return out
 
 
+SUPPORTED_SOCIAL_PLATFORMS = [
+    {'id': 'wechat', 'name': '微信 (WeChat)', 'formats': ['csv', 'json', 'txt', 'local_ro_sync'], 'prefix': 'wx:'},
+    {'id': 'qq', 'name': 'QQ 消息导出', 'formats': ['txt', 'json'], 'prefix': 'qq:'},
+    {'id': 'douyin', 'name': '抖音评论 / 私信', 'formats': ['json', 'csv'], 'prefix': 'dy:'},
+    {'id': 'telegram', 'name': 'Telegram Desktop', 'formats': ['json'], 'prefix': 'tg_'},
+    {'id': 'discord', 'name': 'Discord', 'formats': ['json', 'csv'], 'prefix': 'dc_'},
+    {'id': 'slack', 'name': 'Slack', 'formats': ['json'], 'prefix': 'slack_'},
+    {'id': 'github', 'name': 'GitHub Issues / PR', 'formats': ['json'], 'prefix': 'gh_'},
+    {'id': 'markdown', 'name': 'Markdown / Obsidian', 'formats': ['md', 'txt'], 'prefix': 'md:'},
+]
+
+_QQ_HEADER_RE = re.compile(r'^(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}:\d{2})\s+(.+?)(?:[\(<]([^\)>]+)[\)>])?\s*$')
+
+def convert_qq_export(raw_text: str, *, group_name: str = 'QQ 会话') -> list[dict]:
+    text_s = raw_text.lstrip()
+    gname = group_name or 'QQ 会话'
+    cid = f'qq:{gname}'
+    if text_s.startswith('{') or text_s.startswith('['):
+        data = json.loads(text_s)
+        items = data.get('messages', data) if isinstance(data, dict) else data
+        if isinstance(data, dict) and data.get('title') and not group_name:
+            gname = str(data['title']).strip()
+            cid = f'qq:{gname}'
+        out = []
+        for m in (items if isinstance(items, list) else []):
+            if not isinstance(m, dict):
+                continue
+            body = str(m.get('content') or m.get('text') or m.get('msg') or '').strip()
+            if not body:
+                continue
+            ts = str(m.get('time') or m.get('ts') or m.get('timestamp') or '').replace('T', ' ')[:19]
+            if not ts and m.get('epoch'):
+                ts = _epoch_to_local(m.get('epoch'))
+            sender = str(m.get('sender') or m.get('nickname') or m.get('uin') or 'QQ成员').strip()
+            out.append({'time': ts or datetime.now().strftime('%Y-%m-%d %H:%M:%S'), 'sender': sender, 'content': body, 'group': gname, 'chat_id': cid, 'chat_type': 'group', 'kind': 'text'})
+        return out
+    out = []
+    cur_ts, cur_sender, buf = '', '', []
+    def flush() -> None:
+        body = '\n'.join(buf).strip()
+        if cur_ts and body:
+            out.append({'time': cur_ts, 'sender': cur_sender or 'QQ成员', 'content': body, 'group': gname, 'chat_id': cid, 'chat_type': 'group', 'kind': 'text'})
+        buf.clear()
+    for line in raw_text.splitlines():
+        m = _QQ_HEADER_RE.match(line.strip())
+        if m:
+            flush()
+            cur_ts = m.group(1).strip()
+            cur_sender = m.group(2).strip()
+        elif cur_ts:
+            buf.append(line)
+    flush()
+    return out
+
+def convert_douyin_export(raw_text: str, *, group_name: str = '抖音互动') -> list[dict]:
+    text_s = raw_text.lstrip()
+    gname = group_name or '抖音互动'
+    cid = f'dy:{gname}'
+    if text_s.startswith('{') or text_s.startswith('['):
+        data = json.loads(text_s)
+        items = (data.get('comments') or data.get('messages') or data.get('items') or []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        if isinstance(data, dict) and data.get('title') and not group_name:
+            gname = str(data['title']).strip()
+            cid = f'dy:{gname}'
+        out = []
+        for m in items:
+            if not isinstance(m, dict):
+                continue
+            body = str(m.get('text') or m.get('content') or m.get('comment') or m.get('desc') or '').strip()
+            if not body:
+                continue
+            u = m.get('user') if isinstance(m.get('user'), dict) else {}
+            sender = str(m.get('sender') or m.get('nickname') or u.get('nickname') or m.get('author') or '抖音用户').strip()
+            ts = str(m.get('time') or m.get('ts') or m.get('create_time_str') or '').replace('T', ' ')[:19] or _epoch_to_local(m.get('create_time'))
+            out.append({'time': ts or datetime.now().strftime('%Y-%m-%d %H:%M:%S'), 'sender': sender, 'content': body, 'group': gname, 'chat_id': cid, 'chat_type': 'group', 'kind': 'text'})
+        return out
+    out = []
+    for row in csv.DictReader(io.StringIO(raw_text)):
+        n = {k.strip().lower(): (v or '').strip() for k, v in row.items() if k}
+        body = n.get('text') or n.get('content') or n.get('comment') or n.get('评论内容') or n.get('内容') or ''
+        if not body:
+            continue
+        sender = n.get('nickname') or n.get('user') or n.get('author') or n.get('昵称') or '抖音用户'
+        ts = (n.get('time') or n.get('ts') or n.get('时间') or '').replace('T', ' ')[:19]
+        row_g = n.get('video') or n.get('视频') or gname
+        out.append({'time': ts or datetime.now().strftime('%Y-%m-%d %H:%M:%S'), 'sender': sender, 'content': body, 'group': row_g, 'chat_id': f'dy:{row_g}', 'chat_type': 'group', 'kind': 'text'})
+    return out
+
+def detect_adapter_format(raw_text: str) -> str:
+    s = raw_text.lstrip()
+    if s.startswith('{') or s.startswith('['):
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            return 'markdown'
+        if isinstance(obj, dict):
+            if 'messages' in obj and 'name' in obj and 'type' in obj:
+                return 'telegram'
+            if 'guild' in obj or ('channel' in obj and 'messages' in obj):
+                return 'discord'
+            if 'comments' in obj or obj.get('platform') == 'douyin':
+                return 'douyin'
+            if obj.get('platform') == 'qq':
+                return 'qq'
+            if 'number' in obj and 'body' in obj:
+                return 'github'
+        if isinstance(obj, list) and obj and isinstance(obj[0], dict):
+            first = obj[0]
+            if 'aweme_id' in first or 'comment' in first:
+                return 'douyin'
+            if 'ts' in first and 'user' in first and 'text' in first:
+                return 'slack'
+            if 'number' in first and 'body' in first:
+                return 'github'
+            if 'uin' in first or 'nickname' in first:
+                return 'qq'
+    for ln in s.splitlines()[:8]:
+        if _QQ_HEADER_RE.match(ln.strip()):
+            return 'qq'
+    return 'markdown'
+
 def import_via_adapter(conn, fmt: str, raw_text: str, *, group_name: str = '') -> dict:
     fmt = str(fmt or '').strip().lower()
+    if fmt in ('', 'auto'):
+        fmt = detect_adapter_format(raw_text)
     if fmt == 'telegram':
         records = convert_telegram_export(raw_text, group_name=group_name)
+    elif fmt == 'qq':
+        records = convert_qq_export(raw_text, group_name=group_name or 'QQ 会话')
+    elif fmt == 'douyin':
+        records = convert_douyin_export(raw_text, group_name=group_name or '抖音互动')
     elif fmt == 'discord':
         records = convert_discord_export(raw_text, group_name=group_name)
     elif fmt == 'slack':
@@ -358,7 +485,9 @@ def import_via_adapter(conn, fmt: str, raw_text: str, *, group_name: str = '') -
     elif fmt == 'markdown':
         records = convert_markdown_notes(raw_text, group_name=group_name or 'Markdown Notes')
     else:
-        raise ValueError('适配器格式必须是 telegram、discord、slack、github 或 markdown')
+        raise ValueError('适配器格式必须是 auto、qq、douyin、telegram、discord、slack、github 或 markdown')
     if not records:
         raise ValueError('未从输入数据中解析出有效消息')
-    return import_data(conn, f'adapter_{fmt}.json', json.dumps(records, ensure_ascii=False))
+    res = import_data(conn, f'adapter_{fmt}.json', json.dumps(records, ensure_ascii=False))
+    res['adapter_format'] = fmt
+    return res

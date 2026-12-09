@@ -80,7 +80,7 @@ class WbotTests(unittest.TestCase):
         info = handle({'method': 'initialize'})
         self.assertIn('serverInfo', info)
         tools = handle({'method': 'tools/list'})
-        self.assertEqual(len(tools['tools']), 26)
+        self.assertEqual(len(tools['tools']), 29)
 
     def test_xml_parser_adapters_fts5_kanban_briefing_and_ask_hub(self):
         xml = '<msg><appmsg><type>5</type><title>DeepSeek 推理新特性</title><des>支持长上下文与缓存</des><url>https://example.com/post</url></appmsg></msg>'
@@ -348,6 +348,29 @@ class WbotTests(unittest.TestCase):
     def test_bad_input(self):
         with self.assertRaises(ValueError):
             parse_records('data.exe', 'foo')
+
+    def test_qq_douyin_adapters_and_social_mcp(self):
+        from adapters import detect_adapter_format, import_via_adapter
+        from mcp_server import run_tool
+        qq_txt = '2026-12-08 10:00:00 小明(123456)\n大家好，测试QQ导出导入\n2026-12-08 10:01:00 小红(654321)\n收到，准备排查报错\n'
+        self.assertEqual(detect_adapter_format(qq_txt), 'qq')
+        r_qq = import_via_adapter(self.db, 'auto', qq_txt, group_name='QQ技术群')
+        self.assertEqual((r_qq['adapter_format'], r_qq['added']), ('qq', 2))
+        dy_json = json.dumps([{'author': 'dy_creator', 'time': '2026-12-08 11:00:00', 'comment': '抖音评论同步测试', 'aweme_id': '7001'}], ensure_ascii=False)
+        self.assertEqual(detect_adapter_format(dy_json), 'douyin')
+        r_dy = import_via_adapter(self.db, 'auto', dy_json, group_name='抖音评论区')
+        self.assertEqual((r_dy['adapter_format'], r_dy['added']), ('douyin', 1))
+        dy_csv = '昵称,时间,评论内容,视频\n粉丝A,2026-12-08 11:05:00,期待更新,视频1\n'
+        r_dy_csv = import_via_adapter(self.db, 'douyin', dy_csv)
+        self.assertEqual(r_dy_csv['added'], 1)
+        plats = run_tool('list_social_platforms', {})
+        ids = {x['id'] for x in plats['platforms']}
+        self.assertTrue({'wechat', 'qq', 'douyin', 'telegram'}.issubset(ids))
+        r_imp = run_tool('import_social_chat', {'format': 'qq', 'text': '2026-12-08 12:00:00 MCP测试(999)\n通过MCP导入QQ记录\n', 'group_name': 'MCP_QQ群'})
+        self.assertGreaterEqual(r_imp['added'] + r_imp.get('duplicates', 0), 1)
+        bd = run_tool('get_social_platform_breakdown', {})
+        bd_map = {x['platform']: x['messages'] for x in bd['platforms']}
+        self.assertGreaterEqual(bd_map.get('qq', 0), 1)
 
 
 if __name__ == '__main__':

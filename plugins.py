@@ -39,7 +39,7 @@ def _builtin_connectors() -> list[ConnectorInfo]:
         ),
         ConnectorInfo(
             id='multi_platform_adapters',
-            name='官方导出适配器 (Telegram / Discord / Slack / GitHub / Markdown)',
+            name='官方导出适配器 (QQ / 抖音 / Telegram / Discord / Slack / GitHub / Markdown)',
             tier='official_core',
             compliance='fully_compliant_offline',
             direction='inbound',
