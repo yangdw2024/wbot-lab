@@ -584,7 +584,7 @@ class McpProcessTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors='replace'))
             responses = [json.loads(line) for line in proc.stdout.decode('utf-8').splitlines()]
             self.assertEqual(responses[0]['error']['code'], -32700)
-            self.assertEqual(len(responses[2]['result']['tools']), 26)
+            self.assertEqual(len(responses[2]['result']['tools']), 29)
 
     def test_real_mcp_sdk_period_report(self):
         from mcp import ClientSession, StdioServerParameters
@@ -600,7 +600,7 @@ class McpProcessTests(unittest.TestCase):
                     async with ClientSession(reader,writer,read_timeout_seconds=15) as session:
                         await session.initialize()
                         listing=await session.list_tools()
-                        self.assertEqual(len(listing.tools),26)
+                        self.assertEqual(len(listing.tools),29)
                         response=await session.call_tool('get_period_report',{'group':'测试群','period':'year','anchor':'2026-11-20'})
                         self.assertFalse(response.is_error)
                         result=json.loads(response.content[0].text)
