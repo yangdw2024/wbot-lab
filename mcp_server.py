@@ -3,6 +3,10 @@ import json
 import os
 import sys
 
+_ROOT = os.path.dirname(os.path.abspath(__file__))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
 from adapters import SUPPORTED_SOCIAL_PLATFORMS, import_via_adapter
 from ai_summary import ask_hub, generate_member_portrait
 from briefing import generate_briefing

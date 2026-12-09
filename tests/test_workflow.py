@@ -952,10 +952,10 @@ class QaV112RegressionTests(unittest.TestCase):
     def test_cli_version_flags(self):
         r1 = subprocess.run(["node", str(ROOT / "bin" / "wbot.js"), "--version"], capture_output=True, text=True)
         self.assertEqual(r1.returncode, 0)
-        self.assertIn("1.1.2", r1.stdout)
+        self.assertIn("1.2.0", r1.stdout)
         r2 = subprocess.run([sys.executable, str(ROOT / "desktop_launcher.py"), "--version"], capture_output=True, text=True)
         self.assertEqual(r2.returncode, 0)
-        self.assertIn("1.1.2", r2.stdout)
+        self.assertIn("1.2.0", r2.stdout)
 
 
 if __name__ == '__main__':
