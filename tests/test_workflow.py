@@ -571,7 +571,7 @@ class HttpWorkflowTests(unittest.TestCase):
 class McpProcessTests(unittest.TestCase):
     def test_invalid_frame_then_utf8_tools_list(self):
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
-            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'media_pipeline.py', 'semantic_search.py', 'ops.py', 'plugins.py', 'task_queue.py', 'web_ingest.py', 'tray_app.py', 'mcp_server.py'):
+            for name in ('adapters.py', 'core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'media_pipeline.py', 'semantic_search.py', 'ops.py', 'plugins.py', 'task_queue.py', 'web_ingest.py', 'tray_app.py', 'mcp_server.py'):
                 shutil.copy2(ROOT / name, Path(tmp) / name)
             env = os.environ.copy()
             env.pop('PYTHONIOENCODING', None)
@@ -590,7 +590,7 @@ class McpProcessTests(unittest.TestCase):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as tmp:
-            for name in ('core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'media_pipeline.py', 'semantic_search.py', 'ops.py', 'plugins.py', 'task_queue.py', 'web_ingest.py', 'tray_app.py', 'mcp_server.py'):
+            for name in ('adapters.py', 'core.py', 'reports.py', 'visual_boards.py', 'sources.py', 'wechat_source.py', 'wechat_ingest.py', 'wechat_msg_parser.py', 'ai_summary.py', 'briefing.py', 'media_pipeline.py', 'semantic_search.py', 'ops.py', 'plugins.py', 'task_queue.py', 'web_ingest.py', 'tray_app.py', 'mcp_server.py'):
                 shutil.copy2(ROOT / name, Path(tmp) / name)
             async def run_client():
                 params=StdioServerParameters(command=sys.executable,args=['-B',str(Path(tmp)/'mcp_server.py')],
