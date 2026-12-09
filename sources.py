@@ -68,6 +68,8 @@ def _validate_web_url(url: str) -> str:
         raise ValueError('网址必须以 http:// 或 https:// 开头')
     if parsed.username or parsed.password:
         raise ValueError('网址中不能包含内嵌账号密码')
+    from web_ingest import check_safe_remote_url
+    check_safe_remote_url(url, allow_local=False)
     return url
 
 

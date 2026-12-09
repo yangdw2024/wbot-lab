@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2
+
+- **Privacy Boundary & Docs Alignment**: Removed silent host `xwechat_files` auto-detection and automatic `WBOT_ALLOW_ANY_CHAT=1` escalation in `local_app.apply_gui_settings_on_boot()`; aligned `README.md` opening description with the `v1.1.0+` privacy boundary statement.
+- **Windows Port Exclusivity & API Robustness**: Added `LocalThreadingHTTPServer` setting `allow_reuse_address = False` and `socket.SO_EXCLUSIVEADDRUSE` on Windows to prevent silent port double-binding; added bounded `_safe_int()` validation on `/api/jobs` and `/api/ops/logs` so invalid `limit` returns `400 JSON` instead of dropping the connection.
+- **Pre-Write SSRF Guard**: Enforced `web_ingest.check_safe_remote_url(url, allow_local=False)` at write time in `sources._validate_web_url()` and in `/api/monitor/test-webhook` so loopback/private/metadata URLs fail fast with HTTP `400`.
+- **CLI & UI Polish**: Added `-v` / `--version` to both `bin/wbot.js` and `desktop_launcher.py`, suppressed misleading browser-launch logs when `--browser` is omitted, shortened the `#chatTypeFilter` default label to prevent clipping, and aligned default CLI timezone docs to `Asia/Shanghai`.
+
 ## 1.1.1
 
 - **Skill, Documentation & Packaging Alignment**: Rewrote `skill/wbot-chat-intel/SKILL.md`, `one_click_wbot.ps1`, `dsh-plugin.mjs`, `DISCLOSURE`, `README.md`, and `README_en.md` around official export connectors (`CSV/JSON/TXT/HTML`, Telegram/Discord/Slack/GitHub/Markdown) and Web/RSS feeds, removing references to the unbundled WeChat memory reader; included `requirements-wechat.txt` in npm `files`.

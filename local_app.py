@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import queue
 import secrets
 import subprocess
@@ -10,6 +11,25 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class LocalThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = (sys.platform != 'win32')
+
+    def server_bind(self):
+        if sys.platform == 'win32' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def _safe_int(raw, default: int, lo: int = 1, hi: int = 500) -> int:
+    if raw is None or str(raw).strip() == '':
+        return default
+    try:
+        val = int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f'参数必须为整数：{raw!r}')
+    return max(lo, min(hi, val))
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -324,15 +344,7 @@ def apply_gui_settings_on_boot() -> None:
         os.environ['WBOT_CHATS'] = json.dumps(loaded['authorized_chats'], ensure_ascii=False)
     if loaded.get('timezone') and not os.environ.get('WBOT_TIMEZONE'):
         os.environ['WBOT_TIMEZONE'] = str(loaded['timezone'])
-    # In double-click desktop GUI mode, auto-bind a uniquely detected WeChat folder if not yet configured
-    if os.environ.get('WBOT_DESKTOP_GUI') == '1' and not os.environ.get('WBOT_WECHAT_DIR', '').strip():
-        try:
-            detected = auto_detect_wechat_dirs()
-            if len(detected) == 1:
-                os.environ['WBOT_WECHAT_DIR'] = detected[0]['path']
-                os.environ['WBOT_ALLOW_ANY_CHAT'] = '1'
-        except Exception:
-            pass
+    # Privacy boundary: never silently probe host xwechat_files or enable WBOT_ALLOW_ANY_CHAT without explicit user opt-in.
 
 
 def pick_folder_dialog() -> str:
@@ -649,9 +661,17 @@ class Handler(BaseHTTPRequestHandler):
         if p.path == '/api/settings/detect-wechat':
             return self.respond({'detected': auto_detect_wechat_dirs(), 'wechat_running': is_wechat_running()})
         if p.path == '/api/jobs':
-            return self.respond({'jobs': TASK_QUEUE.list_jobs(status=q.get('status', ''), limit=int(q.get('limit', '30')))})
+            try:
+                lim = _safe_int(q.get('limit'), default=30, lo=1, hi=500)
+            except ValueError as exc:
+                return self.respond({'error': str(exc)}, 400)
+            return self.respond({'jobs': TASK_QUEUE.list_jobs(status=q.get('status', ''), limit=lim)})
         if p.path == '/api/ops/logs':
-            return self.respond({'logs': read_recent_logs(limit=int(q.get('limit', '100')), level=q.get('level', ''))})
+            try:
+                lim = _safe_int(q.get('limit'), default=100, lo=1, hi=500)
+            except ValueError as exc:
+                return self.respond({'error': str(exc)}, 400)
+            return self.respond({'logs': read_recent_logs(limit=lim, level=q.get('level', ''))})
         if p.path == '/api/ops/backups':
             return self.respond({'backups': list_backups()})
         if p.path == '/api/wechat/status':
@@ -1002,6 +1022,8 @@ class Handler(BaseHTTPRequestHandler):
                         url = str(MONITOR.state.get('webhook_url') or '').strip()
                 if not url:
                     raise ValueError('请先填写 Webhook 地址')
+                from web_ingest import check_safe_remote_url
+                check_safe_remote_url(url, allow_local=False)
                 ok = test_webhook(url)
                 return self.respond({'ok': ok, 'message': '测试通知已发送' if ok else 'Webhook 请求失败，请检查地址与连通性'})
             if self.path == '/api/wechat/start':
@@ -1163,14 +1185,17 @@ def main():
     db = connect()
     db.close()
     try:
-        server = ThreadingHTTPServer((host, port), Handler)
+        server = LocalThreadingHTTPServer((host, port), Handler)
     except OSError as exc:
         print('所选端口可能被占用：', exc, flush=True)
         sys.exit(1)
     print(f'\nW-BOT Hub v{APP_VERSION} 已启动：http://127.0.0.1:{port}', flush=True)
     print(f'数据目录：{DATA_ROOT}', flush=True)
     print(f'当前报告时区：{get_report_timezone()}', flush=True)
-    print('正在自动打开桌面应用窗口；按 Ctrl+C 退出。\n', flush=True)
+    if '--browser' in sys.argv:
+        print('正在自动打开桌面应用窗口；按 Ctrl+C 退出。\n', flush=True)
+    else:
+        print('按 Ctrl+C 退出。\n', flush=True)
     log_event('server_started', component='http', port=port, timezone=get_report_timezone())
     AUTO_REPORTS.start()
     MONITOR.start()

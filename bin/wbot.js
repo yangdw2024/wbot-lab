@@ -22,7 +22,8 @@ Usage:
 --allow-all-chats  Allow discovering and syncing any local WeChat chat (default off).
 --wechat-dir       The absolute path containing WeChat account directories.
 --account          Select a specific WeChat account directory name when multiple accounts exist.
---timezone         IANA timezone for calendar reports (default Asia/Singapore, e.g. Asia/Shanghai or America/Phoenix).
+--timezone         IANA timezone for calendar reports (default Asia/Shanghai, e.g. Asia/Singapore or America/Phoenix).
+--version, -v      Print W-BOT Hub version and exit.
 --auto             Enable daily updates on first run; requires --chat/--group and --wechat-dir.
 --watch            Start near-real-time intelligence monitor & alert watcher on launch.
 --browser          Open the local interface in an isolated browser profile.
@@ -43,6 +44,11 @@ function fail(message) {
 function main(argv) {
   if (argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(usage);
+    return;
+  }
+  if (argv.includes('--version') || argv.includes('-v')) {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+    process.stdout.write('wbot-hub v' + pkg.version + '\n');
     return;
   }
   let mode = 'web';

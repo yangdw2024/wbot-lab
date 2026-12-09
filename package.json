@@ -1,6 +1,6 @@
 {
   "name": "@yangdw2024/wbot-lab",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "W-BOT Hub: Open-Core local-first multi-source intelligence workbench with hybrid semantic search, briefings, kanban, task queue, MCP server, and native DSH skill bundle.",
   "license": "MIT",
   "author": "yangdw2024",

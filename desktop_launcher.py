@@ -102,7 +102,7 @@ def _show_fatal_error(exc: BaseException) -> None:
             pass
 
 
-APP_VERSION = '1.1.1'
+APP_VERSION = '1.1.2'
 
 
 def _run(argv: list[str] | None = None) -> None:
@@ -110,6 +110,7 @@ def _run(argv: list[str] | None = None) -> None:
         prog='W-BOT-Hub',
         description=f'W-BOT Hub v{APP_VERSION} — Local-first Windows intelligence workbench (standalone launcher).',
     )
+    parser.add_argument('-v', '--version', action='version', version=f'W-BOT Hub v{APP_VERSION}')
     parser.add_argument('--mode', choices=['web', 'tray', 'mcp', 'doctor', 'diagnostics', 'worker'], default='web')
     parser.add_argument('--data-dir', default='')
     parser.add_argument('--wechat-dir', default='')

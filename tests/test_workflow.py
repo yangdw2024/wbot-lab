@@ -898,5 +898,65 @@ class UpgradeFeatureTests(unittest.TestCase):
                         srv.server_close()
 
 
+
+
+class QaV112RegressionTests(unittest.TestCase):
+    def test_no_silent_wechat_autobind_on_boot(self):
+        orig = {k: os.environ.get(k) for k in ("WBOT_DESKTOP_GUI", "WBOT_WECHAT_DIR", "WBOT_ALLOW_ANY_CHAT")}
+        try:
+            os.environ["WBOT_DESKTOP_GUI"] = "1"
+            os.environ.pop("WBOT_WECHAT_DIR", None)
+            os.environ.pop("WBOT_ALLOW_ANY_CHAT", None)
+            local_app.apply_gui_settings_on_boot()
+            self.assertEqual(os.environ.get("WBOT_WECHAT_DIR", ""), "")
+            self.assertEqual(os.environ.get("WBOT_ALLOW_ANY_CHAT", ""), "")
+        finally:
+            for k, v in orig.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_port_exclusivity_and_http_guards(self):
+        import urllib.error, urllib.request
+        srv = local_app.LocalThreadingHTTPServer(("127.0.0.1", 0), local_app.Handler)
+        port = srv.server_address[1]
+        try:
+            if sys.platform == "win32":
+                with self.assertRaises(OSError):
+                    dup = local_app.LocalThreadingHTTPServer(("127.0.0.1", port), local_app.Handler)
+                    dup.server_close()
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            tok = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/session").read())["token"]
+            for ep in ("/api/jobs?limit=abc", "/api/ops/logs?limit=abc"):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}{ep}")
+                self.assertEqual(ctx.exception.code, 400)
+            for ep, payload in (
+                ("/api/sources/add", {"kind": "web", "name": "ssrf", "target": "http://127.0.0.1:8765/api/session"}),
+                ("/api/monitor/test-webhook", {"webhook_url": "http://169.254.169.254/latest/meta-data/"}),
+            ):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{ep}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-WBot-Token": tok, "Origin": f"http://127.0.0.1:{port}"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req)
+                self.assertEqual(ctx.exception.code, 400)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_cli_version_flags(self):
+        r1 = subprocess.run(["node", str(ROOT / "bin" / "wbot.js"), "--version"], capture_output=True, text=True)
+        self.assertEqual(r1.returncode, 0)
+        self.assertIn("1.1.2", r1.stdout)
+        r2 = subprocess.run([sys.executable, str(ROOT / "desktop_launcher.py"), "--version"], capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0)
+        self.assertIn("1.1.2", r2.stdout)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
