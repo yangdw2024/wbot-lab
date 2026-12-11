@@ -1,6 +1,7 @@
 # W-BOT Lab
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24932752.svg)](https://doi.org/10.5281/zenodo.24932752)
+[![Release](https://img.shields.io/github/v/release/yangdw2024/wbot-lab?style=flat-square&color=2563eb&label=Release)](https://github.com/yangdw2024/wbot-lab/releases) [![CI](https://img.shields.io/github/actions/workflow/status/yangdw2024/wbot-lab/windows.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/yangdw2024/wbot-lab/actions/workflows/windows.yml) [![Website](https://img.shields.io/badge/Website-Live_Portal-2563eb?style=flat-square&logo=githubpages&logoColor=white)](https://yangdw2024.github.io/wbot-lab/) [![License](https://img.shields.io/github/license/yangdw2024/wbot-lab?style=flat-square)](LICENSE) [![Platform](https://img.shields.io/badge/platform-Windows-475569?style=flat-square)](https://yangdw2024.github.io/wbot-lab/) [![MCP](https://img.shields.io/badge/MCP-Compatible-10b981?style=flat-square)](glama.json)
 
 [简体中文](README.md) | [English](README_en.md)
 
@@ -122,3 +123,10 @@ node bin\wbot.js boards --data-dir E:\wbot-data --timezone Asia/Shanghai --anony
 - 本仓库原创代码采用 [MIT License](LICENSE)。
 - 本发行包未捆绑进程内存密钥提取或专有数据库解密模块；可选的本地扩展依赖声明见 [`requirements-wechat.txt`](requirements-wechat.txt)。
 - 使用前请阅读安全与合规声明：[DISCLOSURE](DISCLOSURE)。
+
+---
+
+## Governance & Resources
+
+- **Interactive Website**: [https://yangdw2024.github.io/wbot-lab/](https://yangdw2024.github.io/wbot-lab/)
+- **Trust & Policies**: [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)
